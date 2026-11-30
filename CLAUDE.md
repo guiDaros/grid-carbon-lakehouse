@@ -58,7 +58,7 @@ uv sync                      # install dependencies
 uv run pre-commit install    # once per clone: enable git hooks (or: make setup)
 uv run pre-commit run --all-files  # ruff, ruff-format, mypy, gitleaks, whitespace (or: make lint)
 uv run ruff check . && uv run ruff format --check .
-uv run mypy src
+uv run mypy                  # src and tests (paths come from [tool.mypy] `files`)
 uv run pytest                # unit tests only (integration excluded by default)
 docker compose up -d azurite
 uv run pytest -m integration # storage/integration tests against Azurite
@@ -69,6 +69,11 @@ uv run gridcarbon --help
 
 - Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, `ci:`).
 - One logical change per commit; reference the spec, e.g. `feat(ingest): EIA hourly fetch (specs/002)`.
+
+## Git policy
+
+- Claude never commits, pushes, merges or opens pull requests — the human does.
+- Claude only proposes a Conventional Commit message, without any AI attribution trailers (no AI co-author, session link or "generated with" line). A `commit-msg` hook rejects them.
 
 ## Do not
 

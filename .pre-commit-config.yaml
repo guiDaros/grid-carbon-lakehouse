@@ -1,5 +1,9 @@
 # Install once per clone: `uv run pre-commit install` (or `make setup`).
 # Run on everything:      `uv run pre-commit run --all-files` (or `make lint`).
+default_install_hook_types: [pre-commit, commit-msg]
+# Without this, hooks that declare no stage would also run on the commit message.
+default_stages: [pre-commit]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -30,6 +34,11 @@ repos:
         # not just the staged files, so cross-module errors are caught.
         pass_filenames: false
         files: ^(src/|tests/|pyproject\.toml$|uv\.lock$)
+      - id: no-ai-attribution
+        name: no AI attribution in commit message
+        language: pygrep
+        entry: '(?i)^(co-authored-by:.*(claude|anthropic)|claude-session:|.*generated with \[?claude code)'
+        stages: [commit-msg]
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
