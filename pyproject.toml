@@ -7,6 +7,7 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "deltalake>=1.7.0",
+    "duckdb>=2.0.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "structlog>=26.1.0",
@@ -23,7 +24,6 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "azure-storage-blob>=12.31.1",
-    "duckdb>=2.0.1",
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",

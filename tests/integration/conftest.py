@@ -7,6 +7,7 @@ container cannot pass as a green job.
 
 import os
 import secrets
+import socket
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
@@ -63,6 +64,14 @@ def azurite_root(azurite_client: BlobServiceClient) -> Iterator[str]:
 @pytest.fixture
 def settings() -> Settings:
     return load_settings()
+
+
+@pytest.fixture
+def dead_endpoint() -> Iterator[str]:
+    """`host:port` refusing connections: bound, so nothing else takes it, never listening."""
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        yield f"127.0.0.1:{reserved.getsockname()[1]}"
 
 
 @pytest.fixture(params=["lake", "lake with space", "az"])

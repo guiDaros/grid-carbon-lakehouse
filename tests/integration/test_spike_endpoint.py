@@ -4,8 +4,6 @@ Writes to the configured endpoint are covered by SQ-1; these tests move the endp
 """
 
 import secrets
-import socket
-from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 import pytest
@@ -19,14 +17,6 @@ from .spike_support import INITIAL, arrow_table, create_with_rows
 pytestmark = pytest.mark.integration
 
 _EMULATOR_DEFAULT = "127.0.0.1:10000"
-
-
-@pytest.fixture
-def dead_endpoint() -> Iterator[str]:
-    """`host:port` refusing connections: bound, so nothing else takes it, never listening."""
-    with socket.socket() as reserved:
-        reserved.bind(("127.0.0.1", 0))
-        yield f"127.0.0.1:{reserved.getsockname()[1]}"
 
 
 @pytest.fixture

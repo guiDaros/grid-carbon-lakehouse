@@ -10,7 +10,7 @@
 - [x] T6: `storage.py` (location normalisation, `table_uri` per layout in design doc, delta-rs options, DuckDB setup; `create_table` helper moved to T8). Unit tests. — FR-5, FR-7
 - [x] T7: `docker-compose.yml` (Azurite only), integration fixtures, CI integration job with Azurite service container. — AC-2 (infra)
 - [x] T8: `create_table` helper in `storage.py`; SQ-1 + SQ-5 + SQ-6 tests. — AC-2
-- [ ] T9: SQ-2 test (or fallback documented). — AC-2
+- [x] T9: SQ-2 test (or fallback documented). — AC-2
 - [ ] T10: SQ-3a + SQ-3b tests. — AC-2
 - [ ] T11: SQ-4 dbt-duckdb project + round-trip type test. — AC-2
 - [ ] T12: `sources/credentials.py` + `check-credentials` (respx unit tests; manual run with real keys). — FR-2, AC-4

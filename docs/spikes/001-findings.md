@@ -1,16 +1,18 @@
 # 001 — Storage spike findings
 
-Run on 2026-11-30 and 2026-12-01 (T8). SQ-2, SQ-3 and SQ-4 belong to T9–T11 and have not been
-run. **CI (Ubuntu) has not yet run this code.**
+Run on 2026-11-30 and 2026-12-01 (T8) and on 2026-12-01 (T9: SQ-2 and DuckDB redaction). SQ-3
+and SQ-4 belong to T10–T11 and have not been run. **CI (Ubuntu) has not yet run this code.**
 
 ## Summary
 
 | Question | Result | In one line |
 |---|---|---|
 | SQ-1: delta-rs create, append, `MERGE` on `file://` and `az://` | **PASS** | Works on both, including a local path with a space. |
+| SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** (Linux only) | Same rows as delta-rs after a `MERGE`; no fallback needed. |
 | SQ-5: re-running a `MERGE` is idempotent | **PASS** | Needs a change predicate on the update clause. |
 | SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
-| Redaction of library errors logged through our logger | **NOT VERIFIED** | The 403 did not echo the key, so it does not exercise the redactor. |
+| DuckDB setup errors do not expose the account key | **PASS** (with a fix) | Raw DuckDB quotes the key; `configure_duckdb` drops its message. Setup only. |
+| Redaction of delta-rs errors logged through our logger | **NOT VERIFIED** | The 403 did not echo the key, so it does not exercise the redactor. |
 | Endpoint option | **Fixed** | `use_emulator=true` made delta-rs ignore the configured endpoint; it is now explicitly `false`. |
 
 ## Versions
@@ -19,12 +21,38 @@ run. **CI (Ubuntu) has not yet run this code.**
 |---|---|
 | deltalake (delta-rs) | 1.7.0 |
 | duckdb | 2.0.1 |
-| DuckDB `delta` extension | f41762b37b (repository `core`, Windows) |
+| DuckDB `delta` extension | f41762b37b (repository `core`; Windows in T8, `linux_amd64` in T9) |
+| DuckDB `azure` extension | bf93a0af8f (repository `core`, `linux_amd64`, T9) |
 | azure-storage-blob | 12.31.1 (test fixtures only) |
 | arro3-core | 0.9.1 (installed by deltalake, used to build test data) |
 | Azurite | 3.38.0, pinned by digest in `docker-compose.yml` |
-| Python | 3.12.16 |
-| Platforms | Windows 11 (local); Linux x86_64 (`python:3.12-slim` container) |
+| Python | 3.12.16 (T8); 3.12.3 (T9) |
+| Platforms | Windows 11 (local, T8); Linux x86_64 (`python:3.12-slim` container in T8, local host in T9) |
+
+Output of the T9 run, as printed (pytest output trimmed to its result lines):
+
+```text
+2026-12-01T12:21Z
+$ uv run python -c "..."  # duckdb version, platform, duckdb_extensions()
+python 3.12.3
+duckdb 2.0.1 linux_amd64
+azure bf93a0af8f core
+delta f41762b37b core
+$ uv run pytest -m integration -rxXs
+tests/integration/test_spike_sq5.py ......                               [ 60%]
+tests/integration/test_spike_sq6.py ..................                   [100%]
+
+===================== 46 passed, 460 deselected in 13.17s ======================
+$ uv run pytest
+
+====================== 460 passed, 46 deselected in 2.06s ======================
+$ SQ-2 and DuckDB redaction
+tests/integration/test_spike_sq2.py::test_duckdb_reads_the_az_table PASSED [ 25%]
+tests/integration/test_spike_sq2.py::test_duckdb_connects_to_the_configured_endpoint PASSED [ 50%]
+tests/integration/test_spike_redaction.py::test_duckdb_quotes_the_key_in_a_parser_error PASSED [ 75%]
+tests/integration/test_spike_redaction.py::test_configure_duckdb_does_not_expose_the_key PASSED [100%]
+======================= 4 passed, 2 deselected in 7.74s ========================
+```
 
 ## How to reproduce
 
@@ -37,6 +65,7 @@ uv run pytest -m integration -rxXs
 |---|---|---|---|
 | Windows 11 | 42 passed | 460 passed | none |
 | Linux container | 42 passed | 460 passed | none |
+| Linux host (T9) | 46 passed | 460 passed | none |
 
 The Linux run used a temporary container sharing the Azurite container's network, with the
 repository's non-ignored files copied in (no `.env`). It is not the GitHub Actions runner:
@@ -63,6 +92,22 @@ escape fails. For a directory `a%20b`, `table_uri` correctly gives `a%2520b`, bu
 1.7.0 decodes it twice and `create_table` raises `DeltaError` (it looks for `...\a b\...`).
 Observed with an ad-hoc call to `table_uri` + `create_table`; no test covers it. It fails
 loudly, and the fix is to avoid `%` in the storage path.
+
+## SQ-2 — PASS
+
+**Evidence:** `tests/integration/test_spike_sq2.py`, on Azurite, with the `delta` and `azure`
+extensions and DuckDB set up by `storage.configure_duckdb`.
+
+| Test | Result |
+|---|---|
+| `test_duckdb_reads_the_az_table`: after a `MERGE`, `delta_scan` returns the same rows as delta-rs and as the expected merged contents | PASS |
+| `test_duckdb_connects_to_the_configured_endpoint`: with the table on the real Azurite and the connection string pointing at a dead port, the scan fails with an `IOException` naming the dead port, not the real one | PASS |
+
+- The rows include microsecond UTC timestamps and a NULL. Column types were not checked on
+  `az://`: SQ-6 checks them locally and SQ-4 covers the round trip.
+- Run on Linux only. **Windows and CI have not run these tests.**
+
+**Fallback:** none needed.
 
 ## SQ-5 — PASS
 
@@ -94,7 +139,7 @@ tested.
 | DuckDB `delta_scan` of `duckdb_location(table_uri(...))`, local | PASS | PASS |
 | DuckDB `delta_scan` of the raw `file:///` URI, local (before the fallback) | **FAIL** | PASS |
 
-DuckDB reading `az://` tables is SQ-2 (T9) and was not tried.
+DuckDB reading `az://` tables is covered by SQ-2.
 
 ### Pinning the versions is not enough
 
@@ -146,10 +191,64 @@ it succeeds online, and later offline runs work from the cache
 (`~/.duckdb/extensions`). Checked ad hoc by setting `extension_directory` to an empty folder
 and `http_proxy` to a closed port.
 
-Consequences: the CI integration job downloads the extension on every run (an external network
-dependency, though not a data API call), and a production image will need it pre-installed.
+The `azure` extension is installed the same way (`INSTALL azure`); its offline behaviour was not
+checked.
 
-## Redaction of library errors logged through our logger — NOT VERIFIED
+Consequences: the CI integration job downloads the extensions on every run (an external network
+dependency, though not a data API call), and a production image will need them pre-installed.
+
+## DuckDB setup errors — PASS, with a fix
+
+### Found
+
+DuckDB 2.0.1 parser errors quote the failing SQL, cut to a window around the error. The
+`CREATE SECRET` statement holds the whole connection string, account key included.
+
+The first version of the T9 test broke the statement in five ways and used a wrong key, with
+`AccountKey` before `BlobEndpoint`. All six cases passed, **which was misleading**: in the syntax
+errors, the cut happened to leave out all of the key, or all but its `==` padding. An ad-hoc probe with
+a fake 88-character key then showed (longest run of key characters found):
+
+| Connection string order and breakage | Exception text | Redacted log |
+|---|---|---|
+| `AccountKey` before `BlobEndpoint`, syntax error after the string | 2 | 2 |
+| `AccountKey` before `BlobEndpoint`, stray quote after the key | 2 | 2 |
+| `AccountKey` first, syntax error before the string | 43 | 2 |
+| `AccountKey` last, syntax error after the string | **56** | **56** |
+
+Redaction works by name (`AccountKey=`). When the quote starts inside the key, the name is gone
+and the key reaches the log. The exception text is never redacted.
+
+The errors were provoked by editing the statement. No input that breaks the statement built by
+`duckdb_setup_statements` is known (not searched for systematically).
+
+### Fix
+
+`storage.configure_duckdb` runs the setup statements and, on any error, raises
+`DuckDBSetupError("DuckDB storage setup failed (<original class>)")` from `None`, keeping neither
+the original exception as cause nor as context. DuckDB's diagnostic is lost.
+
+### Evidence
+
+`tests/integration/test_spike_redaction.py`, with a fake 88-character key as the last entry of the
+connection string and a syntax error after that string:
+
+| Test | Result |
+|---|---|
+| `test_duckdb_quotes_the_key_in_a_parser_error` (control): without the function, part of the key is in the exception text and in the redacted log | PASS |
+| `test_configure_duckdb_does_not_expose_the_key`: key absent, whole or any 12-character run, from the exception text and traceback, the structured log and the console | PASS |
+
+The second test was also run once against two unprotected replacements of the function (plain
+execution; same class and message but with the original error as cause). It failed both times.
+
+Not covered:
+
+- Errors after setup, such as from `delta_scan`. A wrong key gave a 403 on scan that did not
+  contain the key (observed in the first version of the test; no test covers it now).
+- Callers that execute `duckdb_setup_statements` themselves. Nothing enforces the use of
+  `configure_duckdb`, and dbt-duckdb (T11) configures its own connection.
+
+## Redaction of delta-rs errors logged through our logger — NOT VERIFIED
 
 An `az://` authentication failure (403) did not echo the key. **It therefore does not
 exercise the redactor**: whether a library error that did carry a credential would be
@@ -182,8 +281,8 @@ Creating a table:
 {"error": "Generic MicrosoftAzure error\n          \u001b[31m\u21b3\u001b[0m Error performing list request\n           \u001b[31m\u21b3\u001b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6?restype=container&comp=list&prefix=lake%2Fsilver%2Feia%2Fauth_create_new%2F_delta_log%2F in 2.9728ms - Server returned non-2xx status code\n            \u001b[31m\u21b3\u001b[0m 403 Forbidden\n             \u001b[31m\u21b3\u001b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Error>\n  <Code>AuthorizationFailure</Code>\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\nRequestId:18e0b07b-69a2-4f87-9169-b1860590d12c\nTime:2026-12-01T03:05:29.443Z</Message>\n</Error>\n", "error_repr": "OSError('Generic MicrosoftAzure error\\n          \\x1b[31m\u21b3\\x1b[0m Error performing list request\\n           \\x1b[31m\u21b3\\x1b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6?restype=container&comp=list&prefix=lake%2Fsilver%2Feia%2Fauth_create_new%2F_delta_log%2F in 2.9728ms - Server returned non-2xx status code\\n            \\x1b[31m\u21b3\\x1b[0m 403 Forbidden\\n             \\x1b[31m\u21b3\\x1b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\\n<Error>\\n  <Code>AuthorizationFailure</Code>\\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\\nRequestId:18e0b07b-69a2-4f87-9169-b1860590d12c\\nTime:2026-12-01T03:05:29.443Z</Message>\\n</Error>\\n')", "event": "storage authentication failed", "run_id": "spike-auth", "level": "error", "logger": "spike", "timestamp": "2026-12-01T03:05:29.444984Z", "exception": "Traceback (most recent call last):\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\tests\\integration\\test_spike_redaction.py\", line 82, in test_authentication_failure_does_not_log_the_key\n    create_table(f\"{uri}_new\", SCHEMA, wrong)\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\src\\gridcarbon\\storage.py\", line 153, in create_table\n    return DeltaTable.create(\n           ^^^^^^^^^^^^^^^^^^\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\.venv\\Lib\\site-packages\\deltalake\\table.py\", line 545, in create\n    _create_deltalake(\nOSError: Generic MicrosoftAzure error\n          \u001b[31m\u21b3\u001b[0m Error performing list request\n           \u001b[31m\u21b3\u001b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6?restype=container&comp=list&prefix=lake%2Fsilver%2Feia%2Fauth_create_new%2F_delta_log%2F in 2.9728ms - Server returned non-2xx status code\n            \u001b[31m\u21b3\u001b[0m 403 Forbidden\n             \u001b[31m\u21b3\u001b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Error>\n  <Code>AuthorizationFailure</Code>\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\nRequestId:18e0b07b-69a2-4f87-9169-b1860590d12c\nTime:2026-12-01T03:05:29.443Z</Message>\n</Error>\n"}
 ```
 
-Also not covered: DuckDB errors (T9; its setup statement holds the whole connection string),
-SAS and managed-identity authentication, and other failure types. The error includes the
+Also not covered: SAS and managed-identity authentication, and other failure types (DuckDB setup
+errors are in the section above). The error includes the
 account name and full request URL, which are not secrets with shared-key authentication.
 
 ## Endpoint option — fixed

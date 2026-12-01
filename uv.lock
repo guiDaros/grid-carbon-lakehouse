@@ -545,6 +545,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "deltalake" },
+    { name = "duckdb" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "structlog" },
@@ -554,7 +555,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "azure-storage-blob" },
-    { name = "duckdb" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -564,6 +564,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "deltalake", specifier = ">=1.7.0" },
+    { name = "duckdb", specifier = ">=2.0.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.16.3" },
     { name = "structlog", specifier = ">=26.1.0" },
@@ -573,7 +574,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "azure-storage-blob", specifier = ">=12.31.1" },
-    { name = "duckdb", specifier = ">=2.0.1" },
     { name = "mypy", specifier = ">=2.4.1" },
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.2.0" },
