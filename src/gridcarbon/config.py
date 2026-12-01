@@ -93,6 +93,10 @@ class Settings(BaseSettings):
     # Source credentials keep the unprefixed names used in `.env.example`.
     eia_api_key: SecretStr | None = Field(default=None, validation_alias="EIA_API_KEY")
     entsoe_api_token: SecretStr | None = Field(default=None, validation_alias="ENTSOE_API_TOKEN")
+    # Embeds the account key. Parsed by `gridcarbon.storage`, only for az:// locations.
+    azurite_connection_string: SecretStr | None = Field(
+        default=None, validation_alias="AZURITE_CONNECTION_STRING"
+    )
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -114,6 +118,11 @@ class Settings(BaseSettings):
 
     def require_entsoe_api_token(self) -> SecretStr:
         return _require_secret(self.entsoe_api_token, _env_var_name("entsoe_api_token"))
+
+    def require_azurite_connection_string(self) -> SecretStr:
+        return _require_secret(
+            self.azurite_connection_string, _env_var_name("azurite_connection_string")
+        )
 
 
 def load_settings() -> Settings:
