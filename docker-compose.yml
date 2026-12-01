@@ -1,0 +1,15 @@
+# Local services: Azurite only. Airflow and Postgres arrive with a later spec.
+services:
+  azurite:
+    # Pinned by digest (tags can be moved); the comment names the release.
+    # Keep in sync with the `integration` job in .github/workflows/ci.yml.
+    image: mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec # 3.38.0
+    ports:
+      # Blob endpoint only, bound to loopback so other machines cannot reach it.
+      - "127.0.0.1:10000:10000"
+    healthcheck:
+      # Azurite has no health endpoint, so check that the blob port accepts connections.
+      test: ["CMD", "nc", "-z", "127.0.0.1", "10000"]
+      interval: 2s
+      timeout: 5s
+      retries: 15

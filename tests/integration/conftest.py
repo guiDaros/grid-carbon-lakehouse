@@ -1,0 +1,71 @@
+"""Azurite fixtures shared by the integration tests (specs/001, AC-2).
+
+Start the emulator with `docker compose up -d azurite`. If it is unreachable the whole
+suite is skipped, except when `CI` is set: there it fails, so that a broken service
+container cannot pass as a green job.
+"""
+
+import os
+import secrets
+from collections.abc import Iterator
+from typing import NoReturn
+
+import pytest
+from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+from azure.storage.blob import BlobServiceClient
+
+from gridcarbon.config import ConfigError, load_settings
+from gridcarbon.storage import delta_storage_options
+
+_TIMEOUT_SECONDS = 5
+
+
+@pytest.fixture(scope="session", autouse=True)
+def azurite_client() -> Iterator[BlobServiceClient]:
+    """Blob client for the emulator; autouse, so every test depends on it being reachable."""
+    try:
+        settings = load_settings()
+        connection_string = settings.require_azurite_connection_string()
+        # Reuses the production validation, which rejects anything but an http://
+        # endpoint: the tests create and delete containers, never on a real account.
+        options = delta_storage_options("az://probe/probe", settings).get_secret_value()
+    except ConfigError as error:
+        _fail(str(error))
+
+    with BlobServiceClient.from_connection_string(
+        connection_string.get_secret_value(),
+        # Fail fast: the SDK's default retries wait for many seconds before giving up.
+        retry_total=0,
+        connection_timeout=_TIMEOUT_SECONDS,
+        read_timeout=_TIMEOUT_SECONDS,
+    ) as client:
+        try:
+            client.get_service_properties()
+        except (ServiceRequestError, ServiceResponseError) as error:
+            # Only the error type: the full SDK message is long and adds nothing here.
+            _unavailable(
+                f"Azurite is unreachable at {options['endpoint']} ({type(error).__name__}). "
+                "Start it with `docker compose up -d azurite`."
+            )
+        yield client
+
+
+@pytest.fixture(scope="session")
+def azurite_root(azurite_client: BlobServiceClient) -> Iterator[str]:
+    """`az://` root in a container that exists only for this test session."""
+    name = f"gridcarbon-it-{secrets.token_hex(8)}"
+    container = azurite_client.create_container(name)
+    yield f"az://{name}/lake"
+    container.delete_container()
+
+
+def _unavailable(message: str) -> NoReturn:
+    if os.environ.get("CI"):
+        _fail(message)
+    pytest.skip(message)
+
+
+def _fail(message: str) -> NoReturn:
+    """Fail with the message alone, without the exception that is being handled."""
+    # `pytest.fail` cannot say `from None`, so raise its exception directly.
+    raise pytest.fail.Exception(message, pytrace=False) from None

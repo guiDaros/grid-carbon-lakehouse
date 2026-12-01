@@ -47,6 +47,37 @@ jobs:
       # Integration tests are excluded by default (see pyproject.toml `addopts`).
       - run: uv run --no-sync pytest
 
+  integration:
+    name: integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      # Steps start only once the health check passes.
+      azurite:
+        # Pinned by digest, like the actions; keep in sync with docker-compose.yml.
+        image: mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec # 3.38.0
+        ports:
+          - 10000:10000
+        options: >-
+          --health-cmd "nc -z 127.0.0.1 10000"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      # Azurite's well-known development account, published by Microsoft: not a secret
+      # (allowlisted in .gitleaks.toml). Same value as in .env.example.
+      AZURITE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --locked
+      # `CI` is set by GitHub, so an unreachable Azurite fails the job instead of skipping.
+      - run: uv run --no-sync pytest -m integration
+
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-24.04

@@ -21,6 +21,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "azure-storage-blob>=12.31.1",
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
@@ -61,7 +62,8 @@ files = ["src", "tests"]
 # --- pytest -----------------------------------------------------------------
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-m", "not integration", "--strict-markers"]
+# -rs prints why tests were skipped (e.g. Azurite unreachable).
+addopts = ["-m", "not integration", "--strict-markers", "-rs"]
 markers = [
     "integration: needs external services (Azurite); run with `uv run pytest -m integration`",
 ]
