@@ -1,7 +1,8 @@
 # 001 — Storage spike findings
 
-Run on 2026-11-30 and 2026-12-01 (T8) and on 2026-12-01 (T9: SQ-2 and DuckDB redaction). SQ-3
-and SQ-4 belong to T10–T11 and have not been run. **CI (Ubuntu) has not yet run this code.**
+Run on 2026-11-30 and 2026-12-01 (T8) and on 2026-12-01 (T9: SQ-2 and DuckDB redaction; T10:
+SQ-3). SQ-4 belongs to T11 and has not been run. CI (Ubuntu) passed on the T8 and T9 code,
+including the integration job; the SQ-3 tests have not yet run in CI.
 
 ## Summary
 
@@ -9,6 +10,8 @@ and SQ-4 belong to T10–T11 and have not been run. **CI (Ubuntu) has not yet ru
 |---|---|---|
 | SQ-1: delta-rs create, append, `MERGE` on `file://` and `az://` | **PASS** | Works on both, including a local path with a space. |
 | SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** (Linux only) | Same rows as delta-rs after a `MERGE`; no fallback needed. |
+| SQ-3a: two concurrent appends on Azurite both succeed | **PASS** (Azurite only) | delta-rs's own commit retries let the second writer through; no fallback needed. |
+| SQ-3b: of two concurrent updates of a row, exactly one wins | **PASS** (Azurite only) | The other raises `CommitFailedError`; so do concurrent merges of different rows. |
 | SQ-5: re-running a `MERGE` is idempotent | **PASS** | Needs a change predicate on the update clause. |
 | SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
 | DuckDB setup errors do not expose the account key | **PASS** (with a fix) | Raw DuckDB quotes the key; `configure_duckdb` drops its message. Setup only. |
@@ -26,8 +29,8 @@ and SQ-4 belong to T10–T11 and have not been run. **CI (Ubuntu) has not yet ru
 | azure-storage-blob | 12.31.1 (test fixtures only) |
 | arro3-core | 0.9.1 (installed by deltalake, used to build test data) |
 | Azurite | 3.38.0, pinned by digest in `docker-compose.yml` |
-| Python | 3.12.16 (T8); 3.12.3 (T9) |
-| Platforms | Windows 11 (local, T8); Linux x86_64 (`python:3.12-slim` container in T8, local host in T9) |
+| Python | 3.12.16 (T8); 3.12.3 (T9, T10) |
+| Platforms | Windows 11 (local, T8); Linux x86_64 (`python:3.12-slim` container in T8, local host in T9 and T10) |
 
 Output of the T9 run, as printed (pytest output trimmed to its result lines):
 
@@ -66,6 +69,7 @@ uv run pytest -m integration -rxXs
 | Windows 11 | 42 passed | 460 passed | none |
 | Linux container | 42 passed | 460 passed | none |
 | Linux host (T9) | 46 passed | 460 passed | none |
+| Linux host (T10) | 51 passed | 460 passed | none |
 
 The Linux run used a temporary container sharing the Azurite container's network, with the
 repository's non-ignored files copied in (no `.env`). It is not the GitHub Actions runner:
@@ -108,6 +112,64 @@ extensions and DuckDB set up by `storage.configure_duckdb`.
 - Run on Linux only. **Windows and CI have not run these tests.**
 
 **Fallback:** none needed.
+
+## SQ-3 — PASS on Azurite
+
+**Evidence:** `tests/integration/test_spike_sq3.py`, on Azurite only. Each writer is a separate
+(spawned) process. Both open the table at version 1 and then wait at a barrier, so neither can
+commit before both have loaded that version; every test asserts the loaded versions.
+
+| Test | Writers | Observed | Result |
+|---|---|---|---|
+| `test_concurrent_appends_both_succeed` (SQ-3a) | two appends | both commit; versions 0–3; initial and both appended rows present | PASS |
+| `test_concurrent_appends_collide_without_commit_retries` (SQ-3a control) | two appends, `max_commit_retries=0` | one commits, one raises `CommitFailedError`; version 2; only the winner's row added | PASS |
+| `test_one_of_two_concurrent_merges_fails[same row]` (SQ-3b) | two `MERGE`s updating one key | one commits, one raises `CommitFailedError`; version 2; only the winner's value | PASS |
+| `...[first insert of the same key]` | two `MERGE`s inserting one new key | same; the key appears once | PASS |
+| `...[different rows]` | two `MERGE`s updating different keys | same: the second **also fails** | PASS |
+
+**Fallback:** none needed for either question. delta-rs detects the conflict, so ADR-0010 does
+not need to be revisited on this evidence.
+
+Output of the T10 run, as printed (pytest output trimmed to the SQ-3 and result lines):
+
+```text
+2026-12-01T14:17Z
+$ uv run python -c "..."  # python, deltalake, platform
+python 3.12.3
+deltalake 1.7.0
+Linux x86_64
+$ uv run pytest -m integration -rxXs -v
+tests/integration/test_spike_sq3.py::test_concurrent_appends_both_succeed PASSED [ 45%]
+tests/integration/test_spike_sq3.py::test_concurrent_appends_collide_without_commit_retries PASSED [ 47%]
+tests/integration/test_spike_sq3.py::test_one_of_two_concurrent_merges_fails[same row] PASSED [ 49%]
+tests/integration/test_spike_sq3.py::test_one_of_two_concurrent_merges_fails[first insert of the same key] PASSED [ 50%]
+tests/integration/test_spike_sq3.py::test_one_of_two_concurrent_merges_fails[different rows] PASSED [ 52%]
+===================== 51 passed, 460 deselected in 18.25s ======================
+$ uv run pytest
+====================== 460 passed, 51 deselected in 2.00s ======================
+```
+
+The five SQ-3 tests then passed in each of 23 further consecutive runs on the same machine.
+
+**Limitation: this does not prove ADLS.** Azurite is an emulator. Whether ADLS rejects the
+second creation of a commit file in the same way was not tested, nor were throttling, network
+latency, or a commit that succeeds but whose response is lost. Re-check once in week 6.
+
+- `CommitFailedError` (`deltalake.exceptions`) is what both a logical conflict (SQ-3b) and
+  exhausted commit retries (the control) raise: the class alone does not tell them apart. The
+  tests do not assert the message text. Only deltalake 1.7.0 was run; `pyproject.toml` allows
+  newer versions, `uv.lock` pins this one.
+- All tests use one small unpartitioned table and a `MERGE` matching on `(region, ts)`. Other
+  layouts or match predicates were not tested.
+
+**Requirements for the pipeline specs** (no retry code exists yet):
+
+- The ops writer needs retry-with-reread: delta-rs let a concurrent append through, but raised
+  on a concurrent `MERGE`, leaving the loser's change unwritten.
+- A retried watermark update must not move the watermark backwards: the update condition has to
+  require a newer value, or the loser can overwrite the winner with an older one.
+- Jobs updating different rows of one ops table (e.g. watermarks of different sources) must
+  expect conflicts.
 
 ## SQ-5 — PASS
 

@@ -8,7 +8,14 @@ import duckdb
 from arro3.core import Array, DataType, Table
 from arro3.core import Field as ArrowField
 from arro3.core import Schema as ArrowSchema
-from deltalake import DeltaTable, Field, QueryBuilder, Schema, write_deltalake
+from deltalake import (
+    CommitProperties,
+    DeltaTable,
+    Field,
+    QueryBuilder,
+    Schema,
+    write_deltalake,
+)
 from deltalake.schema import PrimitiveType
 
 from gridcarbon.config import Settings
@@ -85,8 +92,22 @@ def merge(
     uri: str, settings: Settings, rows: Sequence[Row], update_when: str | None = ONLY_CHANGED_ROWS
 ) -> dict[str, Any]:
     """Upsert `rows` on the natural key and return the metrics of the MERGE."""
-    merger = open_table(uri, settings).merge(
-        arrow_table(rows), _MATCH, source_alias="source", target_alias="target"
+    return merge_into(open_table(uri, settings), rows, update_when)
+
+
+def merge_into(
+    table: DeltaTable,
+    rows: Sequence[Row],
+    update_when: str | None = ONLY_CHANGED_ROWS,
+    commit_properties: CommitProperties | None = None,
+) -> dict[str, Any]:
+    """`merge` from the version an already open handle has loaded."""
+    merger = table.merge(
+        arrow_table(rows),
+        _MATCH,
+        source_alias="source",
+        target_alias="target",
+        commit_properties=commit_properties,
     )
     return (
         merger.when_matched_update_all(predicate=update_when)
