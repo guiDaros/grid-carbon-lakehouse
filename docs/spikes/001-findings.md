@@ -1,0 +1,231 @@
+# 001 — Storage spike findings
+
+Run on 2026-11-30 and 2026-12-01 (T8). SQ-2, SQ-3 and SQ-4 belong to T9–T11 and have not been
+run. **CI (Ubuntu) has not yet run this code.**
+
+## Summary
+
+| Question | Result | In one line |
+|---|---|---|
+| SQ-1: delta-rs create, append, `MERGE` on `file://` and `az://` | **PASS** | Works on both, including a local path with a space. |
+| SQ-5: re-running a `MERGE` is idempotent | **PASS** | Needs a change predicate on the update clause. |
+| SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
+| Redaction of library errors logged through our logger | **NOT VERIFIED** | The 403 did not echo the key, so it does not exercise the redactor. |
+| Endpoint option | **Fixed** | `use_emulator=true` made delta-rs ignore the configured endpoint; it is now explicitly `false`. |
+
+## Versions
+
+| Component | Version |
+|---|---|
+| deltalake (delta-rs) | 1.7.0 |
+| duckdb | 2.0.1 |
+| DuckDB `delta` extension | f41762b37b (repository `core`, Windows) |
+| azure-storage-blob | 12.31.1 (test fixtures only) |
+| arro3-core | 0.9.1 (installed by deltalake, used to build test data) |
+| Azurite | 3.38.0, pinned by digest in `docker-compose.yml` |
+| Python | 3.12.16 |
+| Platforms | Windows 11 (local); Linux x86_64 (`python:3.12-slim` container) |
+
+## How to reproduce
+
+```bash
+docker compose up -d azurite
+uv run pytest -m integration -rxXs
+```
+
+| Platform | Integration | Unit (`uv run pytest`) | xfail |
+|---|---|---|---|
+| Windows 11 | 42 passed | 460 passed | none |
+| Linux container | 42 passed | 460 passed | none |
+
+The Linux run used a temporary container sharing the Azurite container's network, with the
+repository's non-ignored files copied in (no `.env`). It is not the GitHub Actions runner:
+**CI (Ubuntu) has not yet run this code.**
+
+## SQ-1 — PASS
+
+**Evidence:** `tests/integration/test_spike_sq1.py`, on a local path, a local path with a
+space, and Azurite.
+
+- `create_table` → version 0, no rows; append → version 1; `MERGE` → version 2, with 1 row
+  inserted and 1 updated; contents read back equal the expected rows, including microsecond
+  UTC timestamps and a NULL.
+- `%20` check: the URI contains `lake%20with%20space`; data and `_delta_log` are written to
+  the directory `lake with space`; no path containing `%` is created; the table reopens from
+  the same URI.
+- `az://`: the commit files and Parquet files are blobs under the expected container prefix.
+- Creating a table that already exists raises `DeltaError` and leaves its rows unchanged.
+
+**Fallback:** none needed.
+
+**Edge case found (not fixed):** a local directory whose name literally contains a percent
+escape fails. For a directory `a%20b`, `table_uri` correctly gives `a%2520b`, but delta-rs
+1.7.0 decodes it twice and `create_table` raises `DeltaError` (it looks for `...\a b\...`).
+Observed with an ad-hoc call to `table_uri` + `create_table`; no test covers it. It fails
+loudly, and the fix is to avoid `%` in the storage path.
+
+## SQ-5 — PASS
+
+**Evidence:** `tests/integration/test_spike_sq5.py`, on the same three locations.
+
+- The second run of the same `MERGE` with the same input reports 0 rows inserted, updated and
+  deleted and 0 files added and removed. delta-rs writes **no commit**: the version stays 2
+  and the set of live files is the same. Contents are identical.
+- This depends on the update predicate
+  `target.demand_mw IS DISTINCT FROM source.demand_mw`. With a bare
+  `when_matched_update_all()`, the contents are still equal but every matched row is rewritten
+  and a new version replaces the data files (second test in the file).
+
+**Fallback:** none needed.
+
+**Requirement for the pipeline specs:** every `MERGE` needs a NULL-safe change predicate over
+all non-key *business* columns. Per-run metadata (for example an ingestion timestamp) must be
+left out of it, or every re-run becomes a data change. Duplicate keys in the source were not
+tested.
+
+## SQ-6 — PASS, with a fallback
+
+**Evidence:** `tests/integration/test_spike_sq6.py`.
+
+| Check | Windows | Linux |
+|---|---|---|
+| Protocol is reader 1 / writer 2, no features, after create, append and `MERGE` (local and `az://`) | PASS | PASS |
+| `create_table` rejects a schema needing a feature, writing nothing (local and `az://`) | PASS | PASS |
+| DuckDB `delta_scan` of `duckdb_location(table_uri(...))`, local | PASS | PASS |
+| DuckDB `delta_scan` of the raw `file:///` URI, local (before the fallback) | **FAIL** | PASS |
+
+DuckDB reading `az://` tables is SQ-2 (T9) and was not tried.
+
+### Pinning the versions is not enough
+
+With `delta.minReaderVersion=1` and `delta.minWriterVersion=2` configured, delta-rs still
+creates a 3/7 table with `timestampNtz` when the schema has a timestamp without time zone,
+without any error (test `test_delta_rs_alone_upgrades_...`). An ad-hoc probe showed that
+nanosecond UTC timestamps also add `timestampNanos`. `create_table` therefore first creates
+the schema on a throwaway local table and raises `ValueError` if the resulting protocol
+differs from the pinned one.
+
+This guards table creation only. A later schema evolution (`schema_mode="merge"`) does not go
+through `create_table`. An append with a naive timestamp into a UTC column was rejected with
+`SchemaMismatchError` (ad-hoc probe).
+
+### The Windows failure
+
+Recorded on 2026-11-30, when the test passed the `table_uri` value straight to `delta_scan`:
+
+```
+_duckdb.IOException: IO Error: Cannot open file "D:\C:\Users\<user>\AppData\Local\Temp\...\lake with space\silver\eia\spike_duckdb\part-00000-....snappy.parquet": The filename, directory name, or volume label syntax is incorrect.
+```
+
+- The extension turns `file:///C:/...` into `/C:/...` and prefixes the current drive. Reading
+  the log works (`DESCRIBE` succeeded in an ad-hoc probe); opening the data files does not.
+- It is unrelated to `%20`: a path without spaces fails the same way.
+- Ad-hoc probes: a native or forward-slash path worked, including names with spaces, `#` and a
+  non-ASCII letter. The non-standard `file://C:/...` also worked; `file:/C:/...` and
+  `file://localhost/C:/...` failed.
+
+### Fallback taken
+
+SQ-6's listed fallback (pin protocol/features) is in place and does not address this. The
+fallback taken is `storage.duckdb_location(uri)`: a `file:///` URI becomes the decoded local
+path with forward slashes (`C:/data/lake`, `/data/lake`); an `az://` URI is returned
+unchanged. `table_uri` is still the only function that builds table paths. Unit tests cover
+Windows and POSIX paths on whichever platform runs them, including spaces, `#`, `%` and a
+non-ASCII letter.
+
+**Rule for T9 and T11:** every URI given to DuckDB or dbt for `delta_scan` goes through
+`duckdb_location`. Nothing enforces this yet. No test reads the raw URI any more, so a DuckDB
+release that fixes it will go unnoticed.
+
+### `INSTALL delta` needs network the first time
+
+The extension is not built into the DuckDB package. With an empty extension directory,
+`INSTALL delta` fails when the repository is unreachable
+(`Failed to download extension "delta" at URL "http://extensions.duckdb.org/v2.0.1/windows_amd64/delta.duckdb_extension.gz"`);
+it succeeds online, and later offline runs work from the cache
+(`~/.duckdb/extensions`). Checked ad hoc by setting `extension_directory` to an empty folder
+and `http_proxy` to a closed port.
+
+Consequences: the CI integration job downloads the extension on every run (an external network
+dependency, though not a data API call), and a production image will need it pre-installed.
+
+## Redaction of library errors logged through our logger — NOT VERIFIED
+
+An `az://` authentication failure (403) did not echo the key. **It therefore does not
+exercise the redactor**: whether a library error that did carry a credential would be
+redacted when logged through our logger is not verified.
+
+**Evidence:** `tests/integration/test_spike_redaction.py` (run with `-s` to print the lines).
+The connection string had a randomly generated wrong key; logging ran at DEBUG.
+
+Observed: opening and creating a table both failed with `403 Forbidden` /
+`AuthorizationFailure` as `OSError`. The key was absent from the log, from stdout/stderr, and
+from the unredacted traceback and `repr`; it was checked as base64, as its first and last 16
+characters, URL-encoded, as hex and as raw bytes. No `SharedKey <account>:<signature>` header
+appeared. No other log line was emitted.
+
+Connection used: `AccountName=devstoreaccount1;AccountKey=<WRONG_KEY>;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1`
+
+The exact lines logged are below. No placeholder was substituted and no `[REDACTED]` marker
+appears, because the secret was not in them. The `\u001b[...]` sequences are terminal colour
+codes inside delta-rs's own message.
+
+Opening a table:
+
+```json
+{"error": "Kernel error -> The operation lacked the necessary privileges to complete for path lake/silver/eia/auth_open/_delta_log/_last_checkpoint\n          \u001b[31m\u21b3\u001b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6/lake/silver/eia/auth_open/_delta_log/_last_checkpoint in 2.7351ms - Server returned non-2xx status code\n           \u001b[31m\u21b3\u001b[0m 403 Forbidden\n            \u001b[31m\u21b3\u001b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Error>\n  <Code>AuthorizationFailure</Code>\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\nRequestId:1540ed21-91ce-4386-a315-25e9809f4f61\nTime:2026-12-01T03:05:29.319Z</Message>\n</Error>\n", "error_repr": "OSError('Kernel error -> The operation lacked the necessary privileges to complete for path lake/silver/eia/auth_open/_delta_log/_last_checkpoint\\n          \\x1b[31m\u21b3\\x1b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6/lake/silver/eia/auth_open/_delta_log/_last_checkpoint in 2.7351ms - Server returned non-2xx status code\\n           \\x1b[31m\u21b3\\x1b[0m 403 Forbidden\\n            \\x1b[31m\u21b3\\x1b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\\n<Error>\\n  <Code>AuthorizationFailure</Code>\\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\\nRequestId:1540ed21-91ce-4386-a315-25e9809f4f61\\nTime:2026-12-01T03:05:29.319Z</Message>\\n</Error>\\n')", "event": "storage authentication failed", "run_id": "spike-auth", "level": "error", "logger": "spike", "timestamp": "2026-12-01T03:05:29.321460Z", "exception": "Traceback (most recent call last):\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\tests\\integration\\test_spike_redaction.py\", line 80, in test_authentication_failure_does_not_log_the_key\n    DeltaTable(uri, storage_options=options)\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\.venv\\Lib\\site-packages\\deltalake\\table.py\", line 418, in __init__\n    self._table = RawDeltaTable(\n                  ^^^^^^^^^^^^^^\nOSError: Kernel error -> The operation lacked the necessary privileges to complete for path lake/silver/eia/auth_open/_delta_log/_last_checkpoint\n          \u001b[31m\u21b3\u001b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6/lake/silver/eia/auth_open/_delta_log/_last_checkpoint in 2.7351ms - Server returned non-2xx status code\n           \u001b[31m\u21b3\u001b[0m 403 Forbidden\n            \u001b[31m\u21b3\u001b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Error>\n  <Code>AuthorizationFailure</Code>\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\nRequestId:1540ed21-91ce-4386-a315-25e9809f4f61\nTime:2026-12-01T03:05:29.319Z</Message>\n</Error>\n"}
+```
+
+Creating a table:
+
+```json
+{"error": "Generic MicrosoftAzure error\n          \u001b[31m\u21b3\u001b[0m Error performing list request\n           \u001b[31m\u21b3\u001b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6?restype=container&comp=list&prefix=lake%2Fsilver%2Feia%2Fauth_create_new%2F_delta_log%2F in 2.9728ms - Server returned non-2xx status code\n            \u001b[31m\u21b3\u001b[0m 403 Forbidden\n             \u001b[31m\u21b3\u001b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Error>\n  <Code>AuthorizationFailure</Code>\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\nRequestId:18e0b07b-69a2-4f87-9169-b1860590d12c\nTime:2026-12-01T03:05:29.443Z</Message>\n</Error>\n", "error_repr": "OSError('Generic MicrosoftAzure error\\n          \\x1b[31m\u21b3\\x1b[0m Error performing list request\\n           \\x1b[31m\u21b3\\x1b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6?restype=container&comp=list&prefix=lake%2Fsilver%2Feia%2Fauth_create_new%2F_delta_log%2F in 2.9728ms - Server returned non-2xx status code\\n            \\x1b[31m\u21b3\\x1b[0m 403 Forbidden\\n             \\x1b[31m\u21b3\\x1b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\\n<Error>\\n  <Code>AuthorizationFailure</Code>\\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\\nRequestId:18e0b07b-69a2-4f87-9169-b1860590d12c\\nTime:2026-12-01T03:05:29.443Z</Message>\\n</Error>\\n')", "event": "storage authentication failed", "run_id": "spike-auth", "level": "error", "logger": "spike", "timestamp": "2026-12-01T03:05:29.444984Z", "exception": "Traceback (most recent call last):\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\tests\\integration\\test_spike_redaction.py\", line 82, in test_authentication_failure_does_not_log_the_key\n    create_table(f\"{uri}_new\", SCHEMA, wrong)\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\src\\gridcarbon\\storage.py\", line 153, in create_table\n    return DeltaTable.create(\n           ^^^^^^^^^^^^^^^^^^\n  File \"D:\\codes\\project-grid-carbon-lakehouse\\grid-carbon-lakehouse\\.venv\\Lib\\site-packages\\deltalake\\table.py\", line 545, in create\n    _create_deltalake(\nOSError: Generic MicrosoftAzure error\n          \u001b[31m\u21b3\u001b[0m Error performing list request\n           \u001b[31m\u21b3\u001b[0m Error performing GET http://127.0.0.1:10000/devstoreaccount1/gridcarbon-it-785dc8265131a2d6?restype=container&comp=list&prefix=lake%2Fsilver%2Feia%2Fauth_create_new%2F_delta_log%2F in 2.9728ms - Server returned non-2xx status code\n            \u001b[31m\u21b3\u001b[0m 403 Forbidden\n             \u001b[31m\u21b3\u001b[0m <?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Error>\n  <Code>AuthorizationFailure</Code>\n  <Message>Server failed to authenticate the request. Make sure the value of the Authorization header is formed correctly including the signature.\nRequestId:18e0b07b-69a2-4f87-9169-b1860590d12c\nTime:2026-12-01T03:05:29.443Z</Message>\n</Error>\n"}
+```
+
+Also not covered: DuckDB errors (T9; its setup statement holds the whole connection string),
+SAS and managed-identity authentication, and other failure types. The error includes the
+account name and full request URL, which are not secrets with shared-key authentication.
+
+## Endpoint option — fixed
+
+**Found (2026-11-30):** with `use_emulator=true`, delta-rs 1.7.0 ignored the `endpoint` option
+and connected to `127.0.0.1:10000`, or to `AZURITE_BLOB_STORAGE_URL` if set. It went unnoticed
+because the configured value equalled the default.
+
+**Fix (2026-12-01):** `delta_storage_options` sets `use_emulator=false` and passes
+`BlobEndpoint` as the endpoint, account path included (only a trailing `/` is removed). The
+connection string must therefore carry the account path, as the standard Azurite one does.
+
+Removing the option was not enough: the environment variable
+`AZURE_STORAGE_USE_EMULATOR=true` turned emulator mode back on (ad-hoc probe, then three
+failing test cases before the explicit `false` was added). The explicit value overrides it.
+
+**Evidence:**
+
+- Writes and reads: SQ-1 creates, appends and merges on `az://` with the new options, and the
+  Azure SDK client, configured from the same connection string, lists the resulting blobs.
+- `tests/integration/test_spike_endpoint.py`: with the connection string pointing at a dead
+  port, open, create and append each fail with an error naming that port and account path, and
+  not `127.0.0.1:10000`. All three run both with `AZURE_STORAGE_USE_EMULATOR` unset and set to
+  `true`.
+- Same file: overriding those options with `use_emulator=true` opens the table on
+  `127.0.0.1:10000` despite the dead port.
+
+An ad-hoc probe also showed that the environment variables `AZURE_STORAGE_ENDPOINT` and
+`AZURITE_BLOB_STORAGE_URL` do not override the `endpoint` option outside emulator mode. Other
+`AZURE_*` variables were not checked.
+
+With delta-rs's default retries, a refused connection took about 25–29 seconds to fail on
+Windows; the tests set `max_retries=0`.
+
+## Other observations
+
+- **Windows has no time zone database for Python.** DuckDB cannot return a `TIMESTAMPTZ` as a
+  Python `datetime` with `TimeZone='UTC'` (`Install the 'tzdata' package`), and arro3's
+  `to_pylist()` raised `ZoneInfoNotFoundError` on UTC timestamps. The tests read integers
+  instead. Code that needs such values in Python will need `tzdata` (a new dependency, not
+  added).
+- `arro3-core` is a transitive dependency; a deltalake upgrade can change or drop it. `src/`
+  does not import it.
+- `create_table` fails if the table exists. Re-runnable pipeline commands will need a
+  "create if missing" step that also checks the existing table's protocol (spec 002).

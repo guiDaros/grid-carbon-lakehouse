@@ -3,7 +3,7 @@ import io
 import re
 import traceback
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import pytest
 import structlog
@@ -11,7 +11,13 @@ import structlog
 from gridcarbon import storage
 from gridcarbon.config import ConfigError, Settings, load_settings
 from gridcarbon.logging import configure_logging
-from gridcarbon.storage import Layer, delta_storage_options, duckdb_setup_statements, table_uri
+from gridcarbon.storage import (
+    Layer,
+    delta_storage_options,
+    duckdb_location,
+    duckdb_setup_statements,
+    table_uri,
+)
 
 # Azurite's public, documented development account: not a secret (see .gitleaks.toml).
 AZURITE_KEY = (
@@ -171,6 +177,51 @@ def test_abfss_root_is_rejected_with_a_clear_message(root: str) -> None:
         table_uri(root, "bronze", "eia", "region_data")
 
 
+# Pure paths of both flavours, so that each platform checks both.
+LOCAL_DIRECTORIES: list[PurePath] = [
+    PureWindowsPath("C:/data/lake"),
+    PureWindowsPath("D:/Some User/lake with space"),
+    PureWindowsPath("C:/data/a#b/100%/a%20b/lagoa-é"),
+    PurePosixPath("/data/lake"),
+    PurePosixPath("/home/some user/lake with space"),
+    PurePosixPath("/data/a#b?c/100%/a%20b/lagoa-é"),
+]
+
+
+@pytest.mark.parametrize("directory", LOCAL_DIRECTORIES, ids=str)
+def test_duckdb_location_of_a_local_table_is_the_plain_path(directory: PurePath) -> None:
+    uri = table_uri(directory.as_uri(), "silver", "eia", "demand_hourly")
+
+    location = duckdb_location(uri)
+
+    assert location == (directory / "silver" / "eia" / "demand_hourly").as_posix()
+
+
+@pytest.mark.parametrize("directory", LOCAL_DIRECTORIES, ids=str)
+def test_duckdb_location_of_a_local_root_is_the_plain_path(directory: PurePath) -> None:
+    assert duckdb_location(directory.as_uri()) == directory.as_posix()
+
+
+def test_duckdb_location_accepts_a_local_path_on_this_platform(tmp_path: Path) -> None:
+    root = (tmp_path / "lake with space").resolve()
+
+    assert duckdb_location(str(root)) == root.as_posix()
+    assert duckdb_location(root.as_uri()) == root.as_posix()
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["az://lake/dev", "az://lake/dev/gold/dim_region", "az://lake/with%20percent/gold/x"],
+)
+def test_duckdb_location_leaves_az_uris_unchanged(uri: str) -> None:
+    assert duckdb_location(uri) == uri
+
+
+def test_duckdb_location_rejects_abfss() -> None:
+    with pytest.raises(ValueError, match=r"abfss:// is not supported"):
+        duckdb_location("abfss://lake/dev")
+
+
 @pytest.mark.parametrize("helper", ACCESS_HELPERS)
 def test_access_helpers_reject_abfss(monkeypatch: pytest.MonkeyPatch, helper: Access) -> None:
     settings = azurite_settings(monkeypatch)
@@ -198,9 +249,9 @@ def test_az_storage_options_come_from_the_connection_string(
     assert delta_storage_options(AZ_ROOT, settings).get_secret_value() == {
         "account_name": "devstoreaccount1",
         "account_key": AZURITE_KEY,
-        "endpoint": "http://127.0.0.1:10000",
-        "use_emulator": "true",
+        "endpoint": "http://127.0.0.1:10000/devstoreaccount1",
         "allow_http": "true",
+        "use_emulator": "false",
     }
 
 
@@ -216,7 +267,17 @@ def test_az_storage_options_follow_the_configured_account_and_endpoint(
 
     assert options["account_name"] == "other"
     assert options["account_key"] == "fake-key-000000"
-    assert options["endpoint"] == "http://azurite:12000"
+    assert options["endpoint"] == "http://azurite:12000/other"
+
+
+def test_az_storage_options_drop_the_trailing_slash_of_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = azurite_settings(monkeypatch, f"{ACCOUNT};{KEY};{ENDPOINT}/;")
+
+    options = delta_storage_options(AZ_ROOT, settings).get_secret_value()
+
+    assert options["endpoint"] == "http://127.0.0.1:10000/devstoreaccount1"
 
 
 def test_az_duckdb_setup_creates_a_secret_from_the_connection_string(

@@ -8,14 +8,15 @@ container cannot pass as a green job.
 import os
 import secrets
 from collections.abc import Iterator
+from pathlib import Path
 from typing import NoReturn
 
 import pytest
 from azure.core.exceptions import ServiceRequestError, ServiceResponseError
 from azure.storage.blob import BlobServiceClient
 
-from gridcarbon.config import ConfigError, load_settings
-from gridcarbon.storage import delta_storage_options
+from gridcarbon.config import ConfigError, Settings, load_settings
+from gridcarbon.storage import Layer, Source, delta_storage_options, table_uri
 
 _TIMEOUT_SECONDS = 5
 
@@ -57,6 +58,31 @@ def azurite_root(azurite_client: BlobServiceClient) -> Iterator[str]:
     container = azurite_client.create_container(name)
     yield f"az://{name}/lake"
     container.delete_container()
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return load_settings()
+
+
+@pytest.fixture(params=["lake", "lake with space", "az"])
+def storage_root(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    azurite_root: str,
+) -> str:
+    """Two local roots (one needing percent-encoding) and one on Azurite."""
+    if request.param == "az":
+        return azurite_root
+    monkeypatch.setenv("GRIDCARBON_STORAGE_URI", str(tmp_path / request.param))
+    return load_settings().require_storage_uri()
+
+
+@pytest.fixture
+def spike_table(storage_root: str) -> str:
+    """URI of a table that does not exist yet; unique, as the Azurite container is shared."""
+    return table_uri(storage_root, Layer.SILVER, Source.EIA, f"spike_{secrets.token_hex(8)}")
 
 
 def _unavailable(message: str) -> NoReturn:

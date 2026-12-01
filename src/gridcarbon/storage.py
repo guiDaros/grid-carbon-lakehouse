@@ -1,4 +1,4 @@
-"""Table paths and storage access for delta-rs and DuckDB (FR-5, FR-7, ADR-0011).
+"""Table paths, storage access and table creation (FR-5, FR-7, ADR-0009, ADR-0011).
 
 `table_uri` is the only function that builds table paths; the layout is the one in
 `docs/design-doc.md` section 4. A root is anything `GRIDCARBON_STORAGE_URI` accepts
@@ -7,13 +7,16 @@ normalised it to.
 
 Access configuration embeds the account key, so it is returned wrapped in
 `pydantic.Secret`: call `get_secret_value()` only where it is handed to the library,
-and never log the result. Nothing here performs I/O against the storage.
+and never log the result. Only `create_table` performs I/O against the storage.
 """
 
 import re
 from enum import StrEnum
-from urllib.parse import urlsplit
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urlsplit
 
+from deltalake import DeltaTable, Schema
 from pydantic import Secret
 
 from gridcarbon.config import ConfigError, Settings, normalise_storage_uri
@@ -41,9 +44,21 @@ _TABLE_NAME = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
 
 _FILE_PREFIX = "file:///"
 _AZ_PREFIX = "az://"
+# The path of a file URI that starts with a Windows drive letter, e.g. "/C:/data".
+_DRIVE_PATH = re.compile(r"/[A-Za-z]:")
 
 _CONNECTION_STRING_VARIABLE = "AZURITE_CONNECTION_STRING"
 _DUCKDB_SECRET_NAME = "gridcarbon_storage"  # noqa: S105 - name of the DuckDB secret object
+
+# Delta protocol of every table: the legacy versions, which cannot carry table features
+# (those need reader 3 / writer 7), so that DuckDB can read what delta-rs writes (SQ-6).
+# Raising either number is a compatibility change: re-run the spike tests first.
+MIN_READER_VERSION = 1
+MIN_WRITER_VERSION = 2
+_PROTOCOL_CONFIGURATION = {
+    "delta.minReaderVersion": str(MIN_READER_VERSION),
+    "delta.minWriterVersion": str(MIN_WRITER_VERSION),
+}
 
 
 def table_uri(root: str, layer: str, source: str | None, dataset: str) -> str:
@@ -80,15 +95,16 @@ def delta_storage_options(root: str, settings: Settings) -> Secret[dict[str, str
         return Secret({})
 
     connection = _parse_connection_string(settings)
-    endpoint = urlsplit(connection["blobendpoint"])
     return Secret(
         {
             "account_name": connection["accountname"],
             "account_key": connection["accountkey"],
-            # Without the account path: in emulator mode the client appends it.
-            "endpoint": f"{endpoint.scheme}://{endpoint.netloc}",
-            "use_emulator": "true",
+            # The account endpoint, path included.
+            "endpoint": connection["blobendpoint"].removesuffix("/"),
             "allow_http": "true",
+            # Emulator mode ignores the endpoint and connects to 127.0.0.1:10000. Explicit,
+            # so that AZURE_STORAGE_USE_EMULATOR in the environment cannot turn it on.
+            "use_emulator": "false",
         }
     )
 
@@ -96,7 +112,8 @@ def delta_storage_options(root: str, settings: Settings) -> Secret[dict[str, str
 def duckdb_setup_statements(root: str, settings: Settings) -> Secret[tuple[str, ...]]:
     """Return the SQL statements to run before `delta_scan` can read tables under `root`.
 
-    The statements are not executed here. For `az://` they include a temporary DuckDB
+    Pass table URIs to `delta_scan` through `duckdb_location`. The statements are not
+    executed here. For `az://` they include a temporary DuckDB
     secret holding the connection string; raises `ConfigError` if it is missing or
     incomplete.
     """
@@ -111,6 +128,55 @@ def duckdb_setup_statements(root: str, settings: Settings) -> Secret[tuple[str, 
             f"(TYPE azure, CONNECTION_STRING {_sql_literal(connection_string)});",
         ]
     return Secret(tuple(statements))
+
+
+def duckdb_location(uri: str) -> str:
+    """Return what to give DuckDB's `delta_scan` for the table or root at `uri`.
+
+    A local `file:///` URI becomes the plain, decoded path with forward slashes
+    (`C:/data/lake`, `/data/lake`): on Windows the `delta` extension cannot open the
+    data files of a `file:///` URI. `az://` URIs are returned unchanged.
+    """
+    normalised = _normalise_root(uri)
+    if not normalised.startswith(_FILE_PREFIX):
+        return normalised
+    # Not `url2pathname`, whose result depends on the platform running the code.
+    path = unquote(normalised.removeprefix("file://"))
+    return path[1:] if _DRIVE_PATH.match(path) else path
+
+
+def create_table(uri: str, schema: Schema, settings: Settings) -> DeltaTable:
+    """Create an empty Delta table at `uri` (from `table_uri`) with the pinned protocol.
+
+    Raises `ValueError`, writing nothing, if `schema` needs a table feature (e.g. a
+    timestamp without time zone). An existing table is an error, never overwritten.
+    """
+    _check_schema_fits_protocol(schema)
+    return DeltaTable.create(
+        uri,
+        schema,
+        mode="error",
+        configuration=_PROTOCOL_CONFIGURATION,
+        storage_options=delta_storage_options(uri, settings).get_secret_value(),
+    )
+
+
+def _check_schema_fits_protocol(schema: Schema) -> None:
+    # delta-rs upgrades the protocol silently, despite the pinned versions, when a type
+    # needs a feature. Ask it on a throwaway local table instead of listing such types.
+    with TemporaryDirectory() as directory:
+        protocol = DeltaTable.create(
+            Path(directory).as_uri(), schema, configuration=_PROTOCOL_CONFIGURATION
+        ).protocol()
+
+    features = sorted({*(protocol.reader_features or []), *(protocol.writer_features or [])})
+    versions = (protocol.min_reader_version, protocol.min_writer_version)
+    if features or versions != (MIN_READER_VERSION, MIN_WRITER_VERSION):
+        raise ValueError(
+            f"schema needs Delta protocol {versions[0]}/{versions[1]} with features "
+            f"{', '.join(features) or 'none'}; only {MIN_READER_VERSION}/{MIN_WRITER_VERSION} "
+            "without features is allowed (timestamps must be UTC, microsecond precision)"
+        )
 
 
 def _check_layer(layer: str) -> Layer:

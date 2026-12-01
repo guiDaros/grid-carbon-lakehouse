@@ -13,11 +13,11 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | `src/gridcarbon/config.py` | `Settings` (pydantic-settings); storage location normalisation (FR-5) |
 | `src/gridcarbon/logging.py` | structlog JSON; `run_id` binding; redaction processor for `api_key`/`securityToken`/`token`/`key` params and Azure storage secrets (`account_key`/`AccountKey`/`SharedAccessSignature`/`sig`); `httpx`/`httpcore` loggers at WARNING |
 | `src/gridcarbon/windows.py` | `TimeWindow` (UTC, half-open) + parser (FR-6) |
-| `src/gridcarbon/storage.py` | `table_uri(root, layer, source, dataset)` (`source` is `None` for gold and ops), delta-rs `storage_options` and DuckDB setup statements, both wrapped in `pydantic.Secret`; `create_table()` helper pinning protocol/features (SQ-6, added in T8) |
+| `src/gridcarbon/storage.py` | `table_uri(root, layer, source, dataset)` (`source` is `None` for gold and ops), delta-rs `storage_options` and DuckDB setup statements, both wrapped in `pydantic.Secret`; `create_table(uri, schema, settings)` pinning reader 1 / writer 2 with no table features, rejecting schemas that need one (SQ-6, added in T8); `duckdb_location(uri)` for `delta_scan` |
 | `src/gridcarbon/sources/credentials.py` | One minimal request per source; returns status; never includes the URL in errors |
 | `tests/unit/` | config, windows, storage, logging redaction, CLI (HTTP mocked with `respx`) |
 | `tests/integration/conftest.py` | Azurite fixtures: unique container per session, cleanup. Unreachable emulator: skip locally, fail when `CI` is set |
-| `tests/integration/test_storage_spike.py` | SQ-1 … SQ-6 |
+| `tests/integration/test_spike_*.py`, `spike_support.py` | SQ-1 … SQ-6, one file per question, plus the endpoint and redaction checks; shared sample table |
 | `tests/integration/dbt_spike/` | Minimal dbt-duckdb project for SQ-4 |
 | `docker-compose.yml` | `azurite` service only |
 | `.pre-commit-config.yaml` | ruff, ruff-format, mypy, gitleaks, whitespace hooks |
@@ -29,7 +29,9 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 ## Storage access (FR-5, ADR-0011 amendment)
 - Local dev: path → `file:///abs/path`.
 - Azurite and ADLS: `az://<container>/<prefix>` (Blob API). Azurite does not emulate the ADLS Gen2 `dfs` endpoint, so using `abfss://` would leave the prod code path untested.
-- Azurite connection: account name/key + `http://127.0.0.1:10000` endpoint, with emulator/allow-http options in delta-rs `storage_options`; DuckDB via an Azure secret with the connection string.
+- Azurite connection: account name/key, the connection string's `BlobEndpoint` (account path included) as the endpoint, and allow-http in delta-rs `storage_options`; DuckDB via an Azure secret with the connection string.
+- `use_emulator` is explicitly `false`: in emulator mode delta-rs ignores the endpoint and connects to `127.0.0.1:10000`, and `AZURE_STORAGE_USE_EMULATOR` would otherwise turn that mode on (found in T8, see `docs/spikes/001-findings.md`).
+- DuckDB `delta_scan` locations go through `duckdb_location(uri)`: a `file:///` URI becomes the plain local path, because on Windows the `delta` extension cannot read the URI (found in T8); `az://` is unchanged.
 - Azurite connection details come from `AZURITE_CONNECTION_STRING` (`Settings`); until week 6, `az://` access requires it and only accepts an `http://` endpoint.
 - Prod (week 6): managed identity; same `az://` URIs.
 
@@ -42,15 +44,18 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | `az://` everywhere vs `abfss://` in prod | Same code path in tests and prod | Doesn't use ADLS-specific dfs features (not needed) | `az://` |
 | Missing log context fields: omit vs null | Omit keeps logs compact, no ambiguity | Queries must handle missing keys | Omit |
 | Test container management: `azure-storage-blob` vs hand-signed REST requests | Official client, no signing code of our own (delta-rs and DuckDB cannot create containers) | One more dependency, with transitive packages | `azure-storage-blob`, dev group only (approved) |
+| `create_table` schema check: create on a throwaway local table vs list the forbidden types | Asks delta-rs itself, so new feature types are covered | Local temp I/O on every table creation | Throwaway table |
+| Arrow test data: `arro3-core` (installed by deltalake) vs adding `pyarrow` | No new package | Tests import a transitive dependency; no timestamps from `datetime` | `arro3-core`, tests only (approved) |
+| DuckDB dependency: dev group vs runtime | Runtime install stays smaller while only tests use it | Must move when `src` imports it | Dev group (approved) |
 | Unreachable Azurite: always skip vs fail in CI | Failing in CI stops a broken service from passing as green | Behaviour differs between local and CI | Skip locally, fail when `CI` is set (approved) |
 
 ## Spike test design
-- SQ-1/SQ-5: write → append → MERGE (Arrow table, natural key); rerun MERGE; compare sorted tables and assert no new data change in the second commit's metrics.
+- SQ-1/SQ-5: create → append → MERGE (Arrow table, natural key); rerun MERGE; compare sorted tables and assert the rerun adds no commit and no data change. The MERGE updates matched rows only when a value differs (`IS DISTINCT FROM`); without that predicate delta-rs rewrites identical rows.
 - SQ-2: DuckDB with `delta` + `azure` extensions; compare `delta_scan` result with delta-rs read.
 - SQ-3a: two processes append concurrently; assert both rows present, log versions contiguous.
 - SQ-3b: two processes update the same key from the same read version; assert exactly one succeeds and the other raises a commit-conflict error.
 - SQ-4: dbt `dbtRunner` builds a model from `delta_scan`; result → Arrow → delta-rs MERGE; assert schema (tz-aware UTC microsecond timestamps, decimals) and values.
-- SQ-6: assert table protocol (min reader/writer versions, features) matches what the helper pins and that DuckDB reads it.
+- SQ-6: assert table protocol (min reader/writer versions, features) matches what the helper pins and that DuckDB reads it (local tables; Azurite is SQ-2).
 
 ## Risks
 - DuckDB's Azure/delta extensions with a custom endpoint (SQ-2) — most likely failure; fallback defined.
