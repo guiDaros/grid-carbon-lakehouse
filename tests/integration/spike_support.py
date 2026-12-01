@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any  # MERGE metrics are an untyped mapping in delta-rs
 
+import duckdb
 from arro3.core import Array, DataType, Table
 from arro3.core import Field as ArrowField
 from arro3.core import Schema as ArrowSchema
@@ -107,3 +108,13 @@ def read_rows(uri: str, settings: Settings) -> list[Row]:
     )
     columns = [result.column(name).to_pylist() for name in ("region", "micros", "demand_mw")]
     return [row_from_micros(*values) for values in zip(*columns, strict=True)]
+
+
+def scan(connection: duckdb.DuckDBPyConnection, location: str) -> list[Row]:
+    """The table contents read by DuckDB's `delta_scan`, ordered by key."""
+    # epoch_us: fetching TIMESTAMPTZ as `datetime` needs `tzdata` on Windows.
+    result = connection.execute(
+        "SELECT region, epoch_us(ts), demand_mw FROM delta_scan(?) ORDER BY region, ts",
+        [location],
+    ).fetchall()
+    return [row_from_micros(*values) for values in result]

@@ -18,10 +18,10 @@ from gridcarbon.storage import (
     MIN_WRITER_VERSION,
     Layer,
     Source,
+    configure_duckdb,
     create_table,
     delta_storage_options,
     duckdb_location,
-    duckdb_setup_statements,
     table_uri,
 )
 
@@ -30,11 +30,10 @@ from .spike_support import (
     INITIAL,
     MERGED,
     SCHEMA,
-    Row,
     create_with_rows,
     merge,
     open_table,
-    row_from_micros,
+    scan,
 )
 
 pytestmark = pytest.mark.integration
@@ -104,25 +103,15 @@ def test_delta_rs_alone_upgrades_the_protocol_despite_the_pinned_versions(tmp_pa
 def local_table(
     request: pytest.FixtureRequest, tmp_path: Path, settings: Settings
 ) -> Iterator[tuple[str, duckdb.DuckDBPyConnection]]:
-    """A merged local table, and a DuckDB connection set up by the production statements."""
+    """A merged local table, and a DuckDB connection set up by the production function."""
     root = str(tmp_path / request.param)
     uri = table_uri(root, Layer.SILVER, Source.EIA, "spike_duckdb")
     create_with_rows(uri, settings, INITIAL)
     merge(uri, settings, CHANGES)
 
     with duckdb.connect() as connection:
-        for statement in duckdb_setup_statements(root, settings).get_secret_value():
-            connection.execute(statement)
+        configure_duckdb(connection, root, settings)
         yield uri, connection
-
-
-def scan(connection: duckdb.DuckDBPyConnection, location: str) -> list[Row]:
-    # epoch_us: fetching TIMESTAMPTZ as `datetime` needs `tzdata` on Windows.
-    result = connection.execute(
-        "SELECT region, epoch_us(ts), demand_mw FROM delta_scan(?) ORDER BY region, ts",
-        [location],
-    ).fetchall()
-    return [row_from_micros(*values) for values in result]
 
 
 def test_duckdb_reads_the_table(local_table: tuple[str, duckdb.DuckDBPyConnection]) -> None:

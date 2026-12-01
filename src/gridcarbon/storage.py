@@ -7,7 +7,9 @@ normalised it to.
 
 Access configuration embeds the account key, so it is returned wrapped in
 `pydantic.Secret`: call `get_secret_value()` only where it is handed to the library,
-and never log the result. Only `create_table` performs I/O against the storage.
+and never log the result. Execute the DuckDB statements with `configure_duckdb` only.
+`create_table` is the only function that performs I/O against the storage;
+`configure_duckdb` may download DuckDB extensions.
 """
 
 import re
@@ -16,10 +18,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
+import duckdb
 from deltalake import DeltaTable, Schema
 from pydantic import Secret
 
 from gridcarbon.config import ConfigError, Settings, normalise_storage_uri
+
+
+class DuckDBSetupError(RuntimeError):
+    """A DuckDB storage setup statement failed. Never carries DuckDB's own message."""
 
 
 class Layer(StrEnum):
@@ -113,9 +120,9 @@ def duckdb_setup_statements(root: str, settings: Settings) -> Secret[tuple[str, 
     """Return the SQL statements to run before `delta_scan` can read tables under `root`.
 
     Pass table URIs to `delta_scan` through `duckdb_location`. The statements are not
-    executed here. For `az://` they include a temporary DuckDB
-    secret holding the connection string; raises `ConfigError` if it is missing or
-    incomplete.
+    executed here: use `configure_duckdb`, which keeps the key out of errors. For `az://`
+    they include a temporary DuckDB secret holding the connection string; raises
+    `ConfigError` if it is missing or incomplete.
     """
     statements = ["INSTALL delta;", "LOAD delta;"]
     if _is_azure(root):
@@ -128,6 +135,35 @@ def duckdb_setup_statements(root: str, settings: Settings) -> Secret[tuple[str, 
             f"(TYPE azure, CONNECTION_STRING {_sql_literal(connection_string)});",
         ]
     return Secret(tuple(statements))
+
+
+def configure_duckdb(connection: duckdb.DuckDBPyConnection, root: str, settings: Settings) -> None:
+    """Run the setup statements so that `connection` can `delta_scan` tables under `root`.
+
+    If one fails, raises `DuckDBSetupError` naming only the class of the original error:
+    DuckDB quotes the failing SQL, which for `az://` holds the account key, sometimes cut
+    where redaction by name cannot recognise it. Raises `ConfigError` for a missing or
+    incomplete connection string.
+    """
+    failure = _execute_statements(connection, duckdb_setup_statements(root, settings))
+    if failure is not None:
+        raise DuckDBSetupError(f"DuckDB storage setup failed ({failure})") from None
+
+
+def _execute_statements(
+    connection: duckdb.DuckDBPyConnection, statements: Secret[tuple[str, ...]]
+) -> str | None:
+    """Execute in order; return the class name of the first error, or `None`.
+
+    Returns instead of raising, so that the error raised by the caller keeps neither the
+    original exception (not even as `__context__`) nor this frame, which holds the SQL.
+    """
+    try:
+        for statement in statements.get_secret_value():
+            connection.execute(statement)
+    except Exception as error:  # whatever the type, its message may quote the SQL
+        return type(error).__name__
+    return None
 
 
 def duckdb_location(uri: str) -> str:
