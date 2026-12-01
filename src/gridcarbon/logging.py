@@ -8,6 +8,9 @@ by name, in two places:
 - the rendered line, for `name=value` and quoted `'name': 'value'` text in messages,
   object reprs and tracebacks.
 
+Covered names are API keys and tokens, and the Azure storage account key, shared
+access signature and SAS `sig` parameter.
+
 A secret that appears without its name cannot be recognised: never log a bare key.
 """
 
@@ -36,9 +39,10 @@ _SECRET_PARAMETER = re.compile(
         (?: api_key
           | securityToken
           | token
-            # `key` only as a whole name, so that e.g. `partition_key=` stays readable.
-            # A JSON escape ending in a letter or digit (\n, \u2014) also separates it.
-          | (?: (?<![A-Za-z0-9_]) | (?<=\\[bfnrt]) | (?<=\\u[0-9A-Fa-f]{4}) ) key
+            # `key` and `sig` (the signature of an Azure SAS query string) only as whole
+            # names, so that e.g. `partition_key=` stays readable.
+            # A JSON escape ending in a letter or digit (\n, \u2014) also separates them.
+          | (?: (?<![A-Za-z0-9_]) | (?<=\\[bfnrt]) | (?<=\\u[0-9A-Fa-f]{4}) ) (?: key | sig )
         )
         =
             # Optional opening quote. A double quote counts only if escaped (odd number
@@ -50,8 +54,25 @@ _SECRET_PARAMETER = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
-# Names of secret mapping keys, e.g. `api_key`, `EIA_API_KEY`, `securityToken`, `key`.
-_SECRET_NAME = r"(?: [\w-]* (?:api_key|token) | key )"  # noqa: S105 - regex, not a credential
+# Azure storage settings written as `Name=value`, as in a connection string:
+# `AccountKey`, `account_key`, `SharedAccessSignature`. A SAS token holds `&` and `=`,
+# so the value ends only at `;`, a quote or a JSON escape. Erring towards hiding too
+# much: spaces and any text after them are part of the value.
+_AZURE_SETTING = re.compile(
+    r"""
+    (?P<prefix>
+        (?: account_?key | SharedAccessSignature )
+        =
+        (?: \\* ' | \\ (?:\\\\)* " )?   # optional opening quote, as above
+    )
+    [^;"'\\]+
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# Names of secret mapping keys, e.g. `api_key`, `EIA_API_KEY`, `securityToken`, `key`,
+# `azure_storage_account_key`, `AccountKey`, `SharedAccessSignature`, `sig`.
+_SECRET_NAME = r"(?: [\w-]* (?:api_key|token|account_?key|SharedAccessSignature) | key | sig )"  # noqa: S105 - regex, not a credential
 _SECRET_KEY = re.compile(_SECRET_NAME, re.IGNORECASE | re.VERBOSE)
 
 # A mapping entry written out as text: a dict repr, or JSON inside a message.
@@ -70,8 +91,10 @@ _SECRET_ENTRY = re.compile(
 
 
 def redact(text: str) -> str:
-    """Replace the values of secret parameters and mapping entries written in `text`."""
-    for pattern in (_SECRET_PARAMETER, _SECRET_ENTRY):
+    """Replace the values of secret parameters, settings and mapping entries in `text`."""
+    # Azure settings first: `sig=` inside a SAS token does not end at `;`, so it would
+    # swallow the rest of a connection string.
+    for pattern in (_AZURE_SETTING, _SECRET_PARAMETER, _SECRET_ENTRY):
         text = pattern.sub(rf"\g<prefix>{REDACTED}", text)
     return text
 

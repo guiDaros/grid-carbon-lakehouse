@@ -15,6 +15,7 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     """Hide the developer's real environment and `.env` from every test."""
     for name in list(os.environ):
         if name.upper().startswith("GRIDCARBON_") or name.upper() in (
+            "AZURITE_CONNECTION_STRING",
             "EIA_API_KEY",
             "ENTSOE_API_TOKEN",
         ):
