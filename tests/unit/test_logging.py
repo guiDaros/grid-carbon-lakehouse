@@ -11,9 +11,12 @@ from urllib.parse import parse_qs
 import pytest
 import structlog
 
+from gridcarbon.config import load_settings
 from gridcarbon.logging import REDACTED, configure_logging, redact, run_context
+from gridcarbon.storage import delta_storage_options
 
 FAKE_KEY = "fake-key-000000"
+FAKE_AZURE_KEY = "fakeKey0000=="
 EIA_URL = f"https://api.eia.gov/v2/electricity?api_key={FAKE_KEY}&frequency=hourly"
 ENTSOE_URL = f"https://web-api.tp.entsoe.eu/api?securityToken={FAKE_KEY}&documentType=A65"
 SECRET_NAMES = [
@@ -497,3 +500,207 @@ def test_non_secret_mapping_keys_are_kept(stream: io.StringIO) -> None:
     line = single_line(stream)
     assert line["params"] == params
     assert line["event"] == str(params)
+
+
+# --- Azure storage secrets ------------------------------------------------------
+
+ACCOUNT = "AccountName=devstoreaccount1"
+BLOB_ENDPOINT = "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1"
+SAS = f"sv=2024-11-04&ss=b&sp=rl&sig={FAKE_AZURE_KEY}"
+BLOB_URL = "https://account.blob.core.windows.net/lake/file"
+
+AZURE_TEXT = {
+    "account-key-inside-connection-string": (
+        f"{ACCOUNT};AccountKey={FAKE_AZURE_KEY};{BLOB_ENDPOINT};",
+        f"{ACCOUNT};AccountKey={REDACTED};{BLOB_ENDPOINT};",
+    ),
+    "account-key-at-end-of-string": (
+        f"{ACCOUNT};AccountKey={FAKE_AZURE_KEY}",
+        f"{ACCOUNT};AccountKey={REDACTED}",
+    ),
+    "account-key-runs-to-the-semicolon": (
+        f"AccountKey=ab+/cd&ef gh,{FAKE_AZURE_KEY};{ACCOUNT}",
+        f"AccountKey={REDACTED};{ACCOUNT}",
+    ),
+    "account-key-upper-case": (
+        f"ACCOUNTKEY={FAKE_AZURE_KEY};",
+        f"ACCOUNTKEY={REDACTED};",
+    ),
+    "duckdb-create-secret": (
+        f"CREATE SECRET s (TYPE azure, CONNECTION_STRING 'AccountKey={FAKE_AZURE_KEY}');",
+        f"CREATE SECRET s (TYPE azure, CONNECTION_STRING 'AccountKey={REDACTED}');",
+    ),
+    "account_key-parameter": (
+        f"account_key={FAKE_AZURE_KEY}",
+        f"account_key={REDACTED}",
+    ),
+    "accountKey-parameter": (
+        f"accountKey={FAKE_AZURE_KEY}",
+        f"accountKey={REDACTED}",
+    ),
+    "prefixed-account-key-parameter": (
+        f"azure_storage_account_key={FAKE_AZURE_KEY}",
+        f"azure_storage_account_key={REDACTED}",
+    ),
+    "quoted-account_key-parameter": (
+        f"Options(account_key='{FAKE_AZURE_KEY}')",
+        f"Options(account_key='{REDACTED}')",
+    ),
+    "sas-in-connection-string": (
+        f"SharedAccessSignature={SAS};{BLOB_ENDPOINT}",
+        f"SharedAccessSignature={REDACTED};{BLOB_ENDPOINT}",
+    ),
+    "sas-at-end-of-string": (
+        f"{BLOB_ENDPOINT};SharedAccessSignature=?{SAS}",
+        f"{BLOB_ENDPOINT};SharedAccessSignature={REDACTED}",
+    ),
+    "sas-signature-without-sig-parameter": (
+        f"SharedAccessSignature={FAKE_AZURE_KEY};",
+        f"SharedAccessSignature={REDACTED};",
+    ),
+    "sig-in-sas-url": (
+        f"{BLOB_URL}?{SAS}&se=2026-01-01",
+        f"{BLOB_URL}?sv=2024-11-04&ss=b&sp=rl&sig={REDACTED}&se=2026-01-01",
+    ),
+    "sig-first-in-query-string": (
+        f"?sig={FAKE_AZURE_KEY}&sv=2024-11-04",
+        f"?sig={REDACTED}&sv=2024-11-04",
+    ),
+    "sig-upper-case": (
+        f"?SIG={FAKE_AZURE_KEY}",
+        f"?SIG={REDACTED}",
+    ),
+    "account_key-dict-repr": (
+        f"{{'account_key': '{FAKE_AZURE_KEY}', 'allow_http': 'true'}}",
+        f"{{'account_key': '{REDACTED}', 'allow_http': 'true'}}",
+    ),
+    "accountKey-dict-repr": (
+        f"{{'accountKey': '{FAKE_AZURE_KEY}'}}",
+        f"{{'accountKey': '{REDACTED}'}}",
+    ),
+    "parsed-connection-string-dict-repr": (
+        f"{{'accountkey': '{FAKE_AZURE_KEY}'}}",
+        f"{{'accountkey': '{REDACTED}'}}",
+    ),
+    "sas-dict-repr": (
+        f"{{'SharedAccessSignature': '{FAKE_AZURE_KEY}', 'sig': ['{FAKE_AZURE_KEY}']}}",
+        f"{{'SharedAccessSignature': '{REDACTED}', 'sig': ['{REDACTED}']}}",
+    ),
+}
+
+AZURE_NAMES = [
+    "account_key",
+    "accountKey",
+    "AccountKey",
+    "accountkey",
+    "azure_storage_account_key",
+    "AZURE_STORAGE_ACCOUNT_KEY",
+    "SharedAccessSignature",
+    "sig",
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), AZURE_TEXT.values(), ids=AZURE_TEXT.keys())
+def test_azure_secret_is_redacted_in_text(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), AZURE_TEXT.values(), ids=AZURE_TEXT.keys())
+@pytest.mark.parametrize("use_stdlib", [False, True], ids=["structlog", "stdlib"])
+def test_azure_secret_is_redacted_in_a_log_line(
+    stream: io.StringIO, text: str, expected: str, use_stdlib: bool
+) -> None:
+    if use_stdlib:
+        logging.getLogger("third.party").warning("%s", text)
+    else:
+        structlog.stdlib.get_logger().info(text, detail=text)
+
+    assert FAKE_AZURE_KEY not in stream.getvalue()
+    line = single_line(stream)
+    assert line["event"] == expected
+    assert line.get("detail", expected) == expected
+
+
+# Double quotes only reach redaction escaped, so these need the real rendering.
+@pytest.mark.parametrize("name", ["AccountKey", "account_key", "SharedAccessSignature", "sig"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        '<name>="<secret>"',
+        json.dumps('<name>="<secret>"'),
+        "x\n<name>=<secret>\nnext line",
+        json.dumps({"<name>": "<secret>"}),
+        json.dumps(json.dumps({"<name>": "<secret>"})),
+    ],
+    ids=["quoted", "encoded-quoted", "between-newlines", "json", "twice-encoded-json"],
+)
+def test_escaped_azure_forms_are_redacted_in_a_log_line(
+    stream: io.StringIO, template: str, name: str
+) -> None:
+    text = template.replace("<name>", name)
+
+    structlog.stdlib.get_logger().info(text.replace("<secret>", FAKE_AZURE_KEY))
+
+    assert single_line(stream)["event"] == text.replace("<secret>", REDACTED)
+
+
+@pytest.mark.parametrize("name", AZURE_NAMES)
+def test_azure_secret_mapping_key_and_field_are_redacted(stream: io.StringIO, name: str) -> None:
+    params = {name: FAKE_AZURE_KEY, "account_name": "devstoreaccount1"}
+
+    structlog.stdlib.get_logger().info("request", params=params, **{name: FAKE_AZURE_KEY})
+
+    line = single_line(stream)
+    assert line["params"] == {name: REDACTED, "account_name": "devstoreaccount1"}
+    assert line[name] == REDACTED
+    assert params[name] == FAKE_AZURE_KEY
+
+
+def test_azure_secret_in_an_exception_is_redacted(stream: io.StringIO) -> None:
+    try:
+        raise RuntimeError(f"cannot parse 'AccountKey={FAKE_AZURE_KEY}' at {BLOB_URL}?{SAS}")
+    except RuntimeError:
+        structlog.stdlib.get_logger().exception("failed")
+
+    assert FAKE_AZURE_KEY not in stream.getvalue()
+    assert "RuntimeError" in single_line(stream)["exception"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{ACCOUNT};{BLOB_ENDPOINT}",
+        "AccountKey=;next",
+        "?sig=&sv=2024-11-04",
+        "design=flat signal=high sig_count=3",
+        "{'account_name': 'devstoreaccount1', 'sig_count': '3', 'design': 'flat'}",
+        "the account key and the shared access signature are missing",
+    ],
+)
+def test_text_without_an_azure_secret_is_left_alone(stream: io.StringIO, text: str) -> None:
+    structlog.stdlib.get_logger().info(text)
+
+    assert redact(text) == text
+    assert single_line(stream)["event"] == text
+
+
+def test_logged_storage_options_never_contain_the_account_key(
+    stream: io.StringIO, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(
+        "AZURITE_CONNECTION_STRING",
+        f"{ACCOUNT};AccountKey={FAKE_AZURE_KEY};{BLOB_ENDPOINT};",
+    )
+    options = delta_storage_options("az://lake/dev", load_settings())
+    logger = structlog.stdlib.get_logger()
+
+    logger.info(f"options {options!r}")
+    # The wrapper masks itself; once unwrapped, only the redaction processor protects.
+    unwrapped = options.get_secret_value()
+    logger.info(f"options {unwrapped!r}", options=unwrapped)
+
+    assert FAKE_AZURE_KEY not in stream.getvalue()
+    wrapped_line, unwrapped_line = lines(stream)
+    assert "Secret(" in wrapped_line["event"]
+    assert unwrapped_line["options"]["account_key"] == REDACTED
+    assert unwrapped_line["options"]["account_name"] == "devstoreaccount1"

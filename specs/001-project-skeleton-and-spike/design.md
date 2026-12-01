@@ -11,9 +11,9 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | `src/gridcarbon/__init__.py` | `__version__` |
 | `src/gridcarbon/cli.py` | Typer app: `--version`, `check-credentials` |
 | `src/gridcarbon/config.py` | `Settings` (pydantic-settings); storage location normalisation (FR-5) |
-| `src/gridcarbon/logging.py` | structlog JSON; `run_id` binding; redaction processor for `api_key`/`securityToken`/`token`/`key` params; `httpx`/`httpcore` loggers at WARNING |
+| `src/gridcarbon/logging.py` | structlog JSON; `run_id` binding; redaction processor for `api_key`/`securityToken`/`token`/`key` params and Azure storage secrets (`account_key`/`AccountKey`/`SharedAccessSignature`/`sig`); `httpx`/`httpcore` loggers at WARNING |
 | `src/gridcarbon/windows.py` | `TimeWindow` (UTC, half-open) + parser (FR-6) |
-| `src/gridcarbon/storage.py` | `StorageLocation` → `table_uri(layer, source, dataset)`, delta-rs `storage_options`, DuckDB setup statements; `create_table()` helper pinning protocol/features (SQ-6) |
+| `src/gridcarbon/storage.py` | `table_uri(root, layer, source, dataset)` (`source` is `None` for gold and ops), delta-rs `storage_options` and DuckDB setup statements, both wrapped in `pydantic.Secret`; `create_table()` helper pinning protocol/features (SQ-6, added in T8) |
 | `src/gridcarbon/sources/credentials.py` | One minimal request per source; returns status; never includes the URL in errors |
 | `tests/unit/` | config, windows, storage, logging redaction, CLI (HTTP mocked with `respx`) |
 | `tests/integration/conftest.py` | Azurite fixture: unique container per session, cleanup |
@@ -30,6 +30,7 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 - Local dev: path → `file:///abs/path`.
 - Azurite and ADLS: `az://<container>/<prefix>` (Blob API). Azurite does not emulate the ADLS Gen2 `dfs` endpoint, so using `abfss://` would leave the prod code path untested.
 - Azurite connection: account name/key + `http://127.0.0.1:10000` endpoint, with emulator/allow-http options in delta-rs `storage_options`; DuckDB via an Azure secret with the connection string.
+- Azurite connection details come from `AZURITE_CONNECTION_STRING` (`Settings`); until week 6, `az://` access requires it and only accepts an `http://` endpoint.
 - Prod (week 6): managed identity; same `az://` URIs.
 
 ## Key choices
