@@ -16,7 +16,7 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | `src/gridcarbon/storage.py` | `table_uri(root, layer, source, dataset)` (`source` is `None` for gold and ops), delta-rs `storage_options` and DuckDB setup statements, both wrapped in `pydantic.Secret`; `create_table()` helper pinning protocol/features (SQ-6, added in T8) |
 | `src/gridcarbon/sources/credentials.py` | One minimal request per source; returns status; never includes the URL in errors |
 | `tests/unit/` | config, windows, storage, logging redaction, CLI (HTTP mocked with `respx`) |
-| `tests/integration/conftest.py` | Azurite fixture: unique container per session, cleanup |
+| `tests/integration/conftest.py` | Azurite fixtures: unique container per session, cleanup. Unreachable emulator: skip locally, fail when `CI` is set |
 | `tests/integration/test_storage_spike.py` | SQ-1 … SQ-6 |
 | `tests/integration/dbt_spike/` | Minimal dbt-duckdb project for SQ-4 |
 | `docker-compose.yml` | `azurite` service only |
@@ -41,6 +41,8 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | Spike as tests on production module vs `spikes/` scripts | Repeatable, CI-guarded, no half-finished code | More upfront rigour | Tests on production module |
 | `az://` everywhere vs `abfss://` in prod | Same code path in tests and prod | Doesn't use ADLS-specific dfs features (not needed) | `az://` |
 | Missing log context fields: omit vs null | Omit keeps logs compact, no ambiguity | Queries must handle missing keys | Omit |
+| Test container management: `azure-storage-blob` vs hand-signed REST requests | Official client, no signing code of our own (delta-rs and DuckDB cannot create containers) | One more dependency, with transitive packages | `azure-storage-blob`, dev group only (approved) |
+| Unreachable Azurite: always skip vs fail in CI | Failing in CI stops a broken service from passing as green | Behaviour differs between local and CI | Skip locally, fail when `CI` is set (approved) |
 
 ## Spike test design
 - SQ-1/SQ-5: write → append → MERGE (Arrow table, natural key); rerun MERGE; compare sorted tables and assert no new data change in the second commit's metrics.
