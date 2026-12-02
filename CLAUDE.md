@@ -63,6 +63,7 @@ uv run pytest                # unit tests only (integration excluded by default)
 docker compose up -d azurite
 uv run pytest -m integration # storage/integration tests against Azurite
 uv run gridcarbon --help
+uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```
 
 ## Commits
