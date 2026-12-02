@@ -1,9 +1,10 @@
 # 001 — Storage spike findings
 
 Run on 2026-11-30 and 2026-12-01 (T8) and on 2026-12-01 (T9: SQ-2 and DuckDB redaction; T10:
-SQ-3; T11a: SQ-4 round trip, on Windows and Linux). The dbt part of SQ-4 (T11b) has not been run. CI
-(Ubuntu) passed on the T8 and T9 code, including the integration job; the SQ-3 and SQ-4 tests
-have not yet run in CI.
+SQ-3; T11a: SQ-4 round trip, on Windows and Linux). The dbt criterion of SQ-4 is deferred to
+the gold spec (see SQ-4, "dbt criterion: not verified in spec 001"). CI (Ubuntu) passed on
+the T8 and T9 code, including the integration job; the SQ-3 and SQ-4 tests have not yet run
+in CI.
 
 ## Summary
 
@@ -13,7 +14,7 @@ have not yet run in CI.
 | SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** (Linux and Windows) | Same rows as delta-rs after a `MERGE`; no fallback needed. The endpoint test no longer checks the error text, which differs on Windows. |
 | SQ-3a: two concurrent appends on Azurite both succeed | **PASS** (Azurite only) | delta-rs's own commit retries let the second writer through; no fallback needed. |
 | SQ-3b: of two concurrent updates of a row, exactly one wins | **PASS** (Azurite only) | The other raises `CommitFailedError`; so do concurrent merges of different rows. |
-| SQ-4: DuckDB → Arrow → delta-rs `MERGE` keeps types | **PASS** (with a fallback for the publish step) | Exact types survive; a source of another type is cast silently, sometimes changing the value. dbt part (T11b) not run. |
+| SQ-4: DuckDB → Arrow → delta-rs `MERGE` keeps types | **PASS** (with a fallback for the publish step) | Exact types survive; a source of another type is cast silently, sometimes changing the value. dbt criterion deferred to gold spec |
 | SQ-5: re-running a `MERGE` is idempotent | **PASS** | Needs a change predicate on the update clause. |
 | SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
 | DuckDB setup errors do not expose the account key | **PASS** (with a fix) | Raw DuckDB quotes the key; `configure_duckdb` drops its message. Setup only. |
@@ -190,8 +191,8 @@ latency, or a commit that succeeds but whose response is lost. Re-check once in 
 ## SQ-4 — PASS, with a fallback for the publish step
 
 **Scope (changed 2026-12-01):** T11 was split. T11a, this section, is the round trip without
-dbt. T11b, the dbt-duckdb project, runs local-only and is not done yet. dbt with `az://`
-moved to the gold spec (see `design.md`).
+dbt. T11b, the dbt-duckdb project, is deferred to the gold spec (see "dbt criterion" below).
+dbt with `az://` moved to the gold spec (see `design.md`).
 
 **Evidence:** `tests/integration/test_spike_sq4.py`, on a local table created by
 `create_table`. DuckDB builds the rows with SQL, hands them over through the Arrow C stream
@@ -241,6 +242,19 @@ Decimal128(10, 2) OR Boolean` (seen in T11a, before the parentheses were added).
 every multi-column change predicate that SQ-5 requires. Here the failure was loud; whether
 some column types would instead parse into a valid but wrong predicate was not tested, so the
 rule is mandatory, not a fix to apply when an error shows up. Re-check on a delta-rs upgrade.
+
+### dbt criterion: not verified in spec 001
+
+The criterion "dbt model built from `delta_scan` through `dbtRunner`" (T11b) was not run, and
+is moved to the gold spec. Reason: the dependency set was not within the approval.
+
+- The dbt-core 1.12.x line requires `dbt-core-experimental-parser` (2.0.11 was pulled by the
+  dbt-duckdb 1.11.1 install): a Rust binary of about 275 MB, downloaded from github.com at
+  build time and not hash-pinned in `uv.lock`.
+- The dbt-core 1.11.x line conflicts with the approved `pathspec` 1.0.4.
+
+The round-trip results above (T11a) answer the type question without dbt: they do not depend
+on this criterion.
 
 ## SQ-5 — PASS
 
@@ -456,13 +470,11 @@ Windows; the tests set `max_retries=0`.
   Python `datetime` with `TimeZone='UTC'` (`Install the 'tzdata' package`), and arro3's
   `to_pylist()` raised `ZoneInfoNotFoundError` on UTC timestamps. The tests read integers
   instead.
-  **Correction (2026-12-01):** this holds only while `tzdata` is absent. dbt-duckdb (T11b,
-  dev group) brings `tzdata` in through `agate`, so once it is installed both calls above
-  are expected to work on Windows (to be confirmed in T11b), and a test that converts timestamps to `datetime` may
-  pass on a dev machine yet fail in an install without the dev group (the runtime image).
-  The spike tests keep reading integers so that they do not depend on it. Runtime code that
+  **Correction (2026-12-01):** this is the behaviour when `tzdata` is absent, which is the
+  case in 001 (no dependency brings it in). 001 has no test of this Windows behaviour: the
+  spike tests read integers, so they do not depend on `tzdata` either way. Runtime code that
   needs zoned `datetime` values must declare `tzdata` itself (a new runtime dependency, not
-  added), not rely on dbt's transitive one.
+  added), not rely on a transitive one.
 - `arro3-core` is a transitive dependency; a deltalake upgrade can change or drop it. `src/`
   does not import it. A publish step that reads DuckDB results through arro3 (as SQ-4 does)
   would have to declare it as a direct dependency.

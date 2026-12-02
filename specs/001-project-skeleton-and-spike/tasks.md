@@ -12,9 +12,10 @@
 - [x] T8: `create_table` helper in `storage.py`; SQ-1 + SQ-5 + SQ-6 tests. — AC-2
 - [x] T9: SQ-2 test (or fallback documented). — AC-2
 - [x] T10: SQ-3a + SQ-3b tests. — AC-2
-- [ ] T11: SQ-4, split on 2026-12-01 (scope change, see `design.md`). — AC-2
+- [x] T11: SQ-4, split on 2026-12-01 (scope change, see `design.md`). — AC-2
+  - Deferred: dbt criterion, moved to the gold spec (see findings, SQ-4).
   - [x] T11a: round-trip type test without dbt (DuckDB → Arrow → delta-rs `MERGE`), local tables.
-  - [ ] T11b: minimal dbt-duckdb project, **local-only**: dbt-duckdb 1.11.1 and dbt-core <2 in the dev group (no `md` extra), `pathspec` 1.0.4 in the lockfile, telemetry off (`DO_NOT_TRACK=1`) in the dbt configuration and the tests; `dbtRunner` builds a model from `delta_scan`, result merged as in T11a.
+  - [ ] T11b: **deferred to gold spec** — dbt-core 1.12.x needs `dbt-core-experimental-parser` (unpinned ~275 MB build-time download from GitHub) and 1.11.x conflicts with `pathspec` 1.0.4; see `docs/spikes/001-findings.md`, SQ-4.
   - Moved to the gold spec: dbt reading `az://` (credentials through a dbt-duckdb plugin calling `configure_duckdb`, and a test that the key does not leak in dbt's output).
 - [ ] T12: `sources/credentials.py` + `check-credentials` (respx unit tests; manual run with real keys). — FR-2, AC-4
 - [ ] T13: `docs/spikes/001-findings.md` (results, versions, fallbacks). Human then updates ADR statuses. — AC-6, AC-7
