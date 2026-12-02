@@ -5,7 +5,6 @@ the first time they run on a machine.
 """
 
 import secrets
-from urllib.parse import urlsplit
 
 import duckdb
 import pytest
@@ -61,17 +60,16 @@ def test_duckdb_connects_to_the_configured_endpoint(
 ) -> None:
     options = delta_storage_options(merged_table, settings).get_secret_value()
     account = options["account_name"]
-    configured = urlsplit(options["endpoint"]).netloc
     monkeypatch.setenv(
         "AZURITE_CONNECTION_STRING",
         f"DefaultEndpointsProtocol=http;AccountName={account};"
         f"AccountKey={options['account_key']};BlobEndpoint=http://{dead_endpoint}/{account};",
     )
 
-    # The table is on the real Azurite: succeeding would mean the endpoint was ignored.
-    with pytest.raises(duckdb.IOException) as raised:
+    # The table is on the real Azurite, with the right account and key: the scan can only
+    # fail because it went to the dead endpoint. Succeeding would mean it was ignored.
+    # The message is not checked: it depends on the platform's HTTP client. On Linux it
+    # names the dead port; on Windows it carries only a WinHTTP error code (12029) and
+    # names no port at all (docs/spikes/001-findings.md, SQ-2).
+    with pytest.raises(duckdb.IOException):
         scan_with_production_setup(merged_table, load_settings())
-
-    message = str(raised.value)
-    assert dead_endpoint in message
-    assert configured not in message

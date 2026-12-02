@@ -1,17 +1,19 @@
 # 001 — Storage spike findings
 
 Run on 2026-11-30 and 2026-12-01 (T8) and on 2026-12-01 (T9: SQ-2 and DuckDB redaction; T10:
-SQ-3). SQ-4 belongs to T11 and has not been run. CI (Ubuntu) passed on the T8 and T9 code,
-including the integration job; the SQ-3 tests have not yet run in CI.
+SQ-3; T11a: SQ-4 round trip, on Windows and Linux). The dbt part of SQ-4 (T11b) has not been run. CI
+(Ubuntu) passed on the T8 and T9 code, including the integration job; the SQ-3 and SQ-4 tests
+have not yet run in CI.
 
 ## Summary
 
 | Question | Result | In one line |
 |---|---|---|
 | SQ-1: delta-rs create, append, `MERGE` on `file://` and `az://` | **PASS** | Works on both, including a local path with a space. |
-| SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** (Linux only) | Same rows as delta-rs after a `MERGE`; no fallback needed. |
+| SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** (Linux and Windows) | Same rows as delta-rs after a `MERGE`; no fallback needed. The endpoint test no longer checks the error text, which differs on Windows. |
 | SQ-3a: two concurrent appends on Azurite both succeed | **PASS** (Azurite only) | delta-rs's own commit retries let the second writer through; no fallback needed. |
 | SQ-3b: of two concurrent updates of a row, exactly one wins | **PASS** (Azurite only) | The other raises `CommitFailedError`; so do concurrent merges of different rows. |
+| SQ-4: DuckDB → Arrow → delta-rs `MERGE` keeps types | **PASS** (with a fallback for the publish step) | Exact types survive; a source of another type is cast silently, sometimes changing the value. dbt part (T11b) not run. |
 | SQ-5: re-running a `MERGE` is idempotent | **PASS** | Needs a change predicate on the update clause. |
 | SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
 | DuckDB setup errors do not expose the account key | **PASS** (with a fix) | Raw DuckDB quotes the key; `configure_duckdb` drops its message. Setup only. |
@@ -25,12 +27,12 @@ including the integration job; the SQ-3 tests have not yet run in CI.
 | deltalake (delta-rs) | 1.7.0 |
 | duckdb | 2.0.1 |
 | DuckDB `delta` extension | f41762b37b (repository `core`; Windows in T8, `linux_amd64` in T9) |
-| DuckDB `azure` extension | bf93a0af8f (repository `core`, `linux_amd64`, T9) |
+| DuckDB `azure` extension | bf93a0af8f (repository `core`; `linux_amd64` in T9, `windows_amd64` in T11a) |
 | azure-storage-blob | 12.31.1 (test fixtures only) |
-| arro3-core | 0.9.1 (installed by deltalake, used to build test data) |
+| arro3-core | 0.9.1 (installed by deltalake; builds test data, and reads DuckDB results in SQ-4) |
 | Azurite | 3.38.0, pinned by digest in `docker-compose.yml` |
-| Python | 3.12.16 (T8); 3.12.3 (T9, T10) |
-| Platforms | Windows 11 (local, T8); Linux x86_64 (`python:3.12-slim` container in T8, local host in T9 and T10) |
+| Python | 3.12.16 (T8, T11a on both platforms); 3.12.3 (T9, T10) |
+| Platforms | Windows 11 (local, T8 and T11a); Linux x86_64 (`python:3.12-slim` container in T8 and T11a, local host in T9 and T10) |
 
 Output of the T9 run, as printed (pytest output trimmed to its result lines):
 
@@ -70,6 +72,9 @@ uv run pytest -m integration -rxXs
 | Linux container | 42 passed | 460 passed | none |
 | Linux host (T9) | 46 passed | 460 passed | none |
 | Linux host (T10) | 51 passed | 460 passed | none |
+| Windows 11 (T11a, before the SQ-2 test change) | 63 passed, 1 failed (SQ-2 endpoint test, see SQ-2) | 460 passed | none |
+| Windows 11 (T11a, final) | 64 passed | 460 passed | none |
+| Linux container (T11a, final) | 64 passed | 460 passed | none |
 
 The Linux run used a temporary container sharing the Azurite container's network, with the
 repository's non-ignored files copied in (no `.env`). It is not the GitHub Actions runner:
@@ -105,11 +110,22 @@ extensions and DuckDB set up by `storage.configure_duckdb`.
 | Test | Result |
 |---|---|
 | `test_duckdb_reads_the_az_table`: after a `MERGE`, `delta_scan` returns the same rows as delta-rs and as the expected merged contents | PASS |
-| `test_duckdb_connects_to_the_configured_endpoint`: with the table on the real Azurite and the connection string pointing at a dead port, the scan fails with an `IOException` naming the dead port, not the real one | PASS |
+| `test_duckdb_connects_to_the_configured_endpoint`: with the table on the real Azurite and the connection string pointing at a dead port, the scan fails with an `IOException` (the message is not checked, see below) | PASS |
 
 - The rows include microsecond UTC timestamps and a NULL. Column types were not checked on
   `az://`: SQ-6 checks them locally and SQ-4 covers the round trip.
-- Run on Linux only. **Windows and CI have not run these tests.**
+- Run on Linux (T9). **CI has not run these tests.**
+- First Windows run (2026-12-01, T11a): `test_duckdb_reads_the_az_table` passed.
+  `test_duckdb_connects_to_the_configured_endpoint` failed on its message assertions only: the
+  scan did fail with an `IOException`, but on Windows the message (`Error Code: 12029: A
+  connection with the server could not be established.`) names no port. On Linux (T9) it
+  named the dead port and not the real one.
+- **Change (2026-12-01, human decision):** the test no longer checks the message, only that
+  the scan raises `IOException`. That still proves the endpoint is used: the table exists on
+  the real Azurite and the account and key are correct, so the scan can only fail because it
+  went to the dead endpoint. What is lost: the test no longer shows which host was contacted.
+  The delta-rs checks in `test_spike_endpoint.py` still assert the port in the message; they
+  pass on Windows and Linux.
 
 **Fallback:** none needed.
 
@@ -170,6 +186,61 @@ latency, or a commit that succeeds but whose response is lost. Re-check once in 
   require a newer value, or the loser can overwrite the winner with an older one.
 - Jobs updating different rows of one ops table (e.g. watermarks of different sources) must
   expect conflicts.
+
+## SQ-4 — PASS, with a fallback for the publish step
+
+**Scope (changed 2026-12-01):** T11 was split. T11a, this section, is the round trip without
+dbt. T11b, the dbt-duckdb project, runs local-only and is not done yet. dbt with `az://`
+moved to the gold spec (see `design.md`).
+
+**Evidence:** `tests/integration/test_spike_sq4.py`, on a local table created by
+`create_table`. DuckDB builds the rows with SQL, hands them over through the Arrow C stream
+interface (`RecordBatchReader.from_arrow(relation)`, no pyarrow), and delta-rs merges them.
+Every DuckDB-side test runs with the session `TimeZone` set to `UTC` and to
+`America/Sao_Paulo`.
+
+| Check | Result |
+|---|---|
+| DuckDB exports `TIMESTAMPTZ` as `timestamp[us]` labelled with the **session** time zone, not `UTC` | As expected (label = session zone) |
+| Exact types (`timestamp` UTC, `decimal(10,2)`, `string`): values come back unchanged, including the instant and microseconds under a `America/Sao_Paulo` session, the extremes ±99999999.99, NULL decimal, non-ASCII text, and `''` kept apart from NULL | PASS |
+| The Delta schema is unchanged and the protocol stays reader 1 / writer 2 without features | PASS |
+| Re-running the same round trip: 0 rows inserted or updated, no commit, same files | PASS |
+| `SUM` widens `DECIMAL(10,2)` to `DECIMAL(38,2)`; merged into `decimal(10,2)` without change | PASS |
+| A value that does not fit `decimal(10,2)`, or a NULL key into a NOT NULL column, fails and writes nothing | PASS (`ValueError` / `DeltaError`) |
+
+**What does not hold:** delta-rs casts a source column of another type to the target type
+during `MERGE` without any error, and some of those casts change the value (tested, as
+characterisation):
+
+- `DECIMAL(10,3)` 12.345 is stored as **12.35** (rounded).
+- `DOUBLE` 0.1 + 0.2 is stored as 0.30 (any float is accepted into a decimal column).
+- A naive `TIMESTAMP` 12:00:00.123456 is stored as **12:00 UTC**, even with the session in
+  `America/Sao_Paulo`, where it was meant as 15:00 UTC.
+
+DuckDB's nullability (every exported field nullable) is not a problem: delta-rs checks the
+values, not the declared nullability.
+
+**Fallback (for the publish step, gold spec):** do not rely on `MERGE`'s implicit casts.
+Before merging, the publish step compares the source Arrow schema with the target's and
+refuses any type difference, except the time zone label of a timestamp, which only names the
+zone the instant is displayed in. dbt model contracts make the gold models produce the exact
+types. Explicit casts alone, as the requirement's fallback reads, would not be enough: a
+DuckDB cast to `DECIMAL(10,2)` rounds just as silently. Nothing was added to `src/` in 001,
+as no publish step exists yet.
+
+### Rule: parenthesise every `IS DISTINCT FROM` in delta-rs 1.7.0 predicates
+
+In a `MERGE` predicate, delta-rs 1.7.0 parses
+`target.a IS DISTINCT FROM source.a OR target.b IS DISTINCT FROM source.b` as
+`target.a IS DISTINCT FROM (source.a OR target.b) ...`, and the `MERGE` fails with
+`type_coercion ... Cannot infer common argument type for logical boolean operation
+Decimal128(10, 2) OR Boolean` (seen in T11a, before the parentheses were added).
+
+**Rule:** wrap each comparison in its own parentheses:
+`(target.a IS DISTINCT FROM source.a) OR (target.b IS DISTINCT FROM source.b)`. It applies to
+every multi-column change predicate that SQ-5 requires. Here the failure was loud; whether
+some column types would instead parse into a valid but wrong predicate was not tested, so the
+rule is mandatory, not a fix to apply when an error shows up. Re-check on a delta-rs upgrade.
 
 ## SQ-5 — PASS
 
@@ -384,9 +455,16 @@ Windows; the tests set `max_retries=0`.
 - **Windows has no time zone database for Python.** DuckDB cannot return a `TIMESTAMPTZ` as a
   Python `datetime` with `TimeZone='UTC'` (`Install the 'tzdata' package`), and arro3's
   `to_pylist()` raised `ZoneInfoNotFoundError` on UTC timestamps. The tests read integers
-  instead. Code that needs such values in Python will need `tzdata` (a new dependency, not
-  added).
+  instead.
+  **Correction (2026-12-01):** this holds only while `tzdata` is absent. dbt-duckdb (T11b,
+  dev group) brings `tzdata` in through `agate`, so once it is installed both calls above
+  are expected to work on Windows (to be confirmed in T11b), and a test that converts timestamps to `datetime` may
+  pass on a dev machine yet fail in an install without the dev group (the runtime image).
+  The spike tests keep reading integers so that they do not depend on it. Runtime code that
+  needs zoned `datetime` values must declare `tzdata` itself (a new runtime dependency, not
+  added), not rely on dbt's transitive one.
 - `arro3-core` is a transitive dependency; a deltalake upgrade can change or drop it. `src/`
-  does not import it.
+  does not import it. A publish step that reads DuckDB results through arro3 (as SQ-4 does)
+  would have to declare it as a direct dependency.
 - `create_table` fails if the table exists. Re-runnable pipeline commands will need a
   "create if missing" step that also checks the existing table's protocol (spec 002).

@@ -18,7 +18,7 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | `tests/unit/` | config, windows, storage, logging redaction, CLI (HTTP mocked with `respx`) |
 | `tests/integration/conftest.py` | Azurite fixtures: unique container per session, cleanup. Unreachable emulator: skip locally, fail when `CI` is set |
 | `tests/integration/test_spike_*.py`, `spike_support.py` | SQ-1 … SQ-6, one file per question, plus the endpoint and redaction checks; shared sample table |
-| `tests/integration/dbt_spike/` | Minimal dbt-duckdb project for SQ-4 |
+| `tests/integration/dbt_spike/` | Minimal dbt-duckdb project for SQ-4, local tables only (T11b) |
 | `docker-compose.yml` | `azurite` service only |
 | `.pre-commit-config.yaml` | ruff, ruff-format, mypy, gitleaks, whitespace hooks |
 | `.gitleaks.toml` | Allowlist for the public Azurite dev account key |
@@ -49,6 +49,8 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 | Arrow test data: `arro3-core` (installed by deltalake) vs adding `pyarrow` | No new package | Tests import a transitive dependency; no timestamps from `datetime` | `arro3-core`, tests only (approved) |
 | DuckDB dependency: dev group vs runtime | `storage` imports it to run the setup statements | Larger runtime install | Runtime since T9 (dev group until `src` imported it) |
 | DuckDB setup errors: replace the whole error vs extend redaction patterns | Independent of DuckDB's message format and of the connection string order; also protects the exception text | DuckDB's diagnostic is lost: only the exception class name remains | Replace the error (approved) |
+| DuckDB → Arrow in SQ-4: Arrow C stream read by `arro3-core` vs adding `pyarrow` | No new package; `DuckDBPyRelation` exports `__arrow_c_stream__` | Again a transitive dependency, tests only | C stream + `arro3-core` |
+| SQ-4 split: round trip first, dbt local-only, dbt with `az://` in the gold spec vs everything in T11 | Answers the type question within the timebox; no credentials in 001's dbt profile | The dbt credential path is unproven until the gold spec | Split (approved 2026-12-01) |
 | Unreachable Azurite: always skip vs fail in CI | Failing in CI stops a broken service from passing as green | Behaviour differs between local and CI | Skip locally, fail when `CI` is set (approved) |
 
 ## Spike test design
@@ -57,13 +59,20 @@ A `uv`-managed src-layout package with a Typer CLI and shared `config`, `logging
 - DuckDB redaction: a fake 88-character key at the end of the connection string and a syntax error after that string. A control test shows that raw DuckDB quotes the key; the test of `configure_duckdb` asserts it is absent from the exception text, the log and the console.
 - SQ-3a: two processes append concurrently; assert both rows present, log versions contiguous.
 - SQ-3b: two processes update the same key from the same read version; assert exactly one succeeds and the other raises a commit-conflict error.
-- SQ-4: dbt `dbtRunner` builds a model from `delta_scan`; result → Arrow → delta-rs MERGE; assert schema (tz-aware UTC microsecond timestamps, decimals) and values.
+- SQ-4, split into two tasks (scope change 2026-12-01):
+  - T11a, without dbt: DuckDB SQL → Arrow (C stream, no pyarrow) → delta-rs MERGE into a local table from `create_table`, under a `UTC` and a non-UTC session `TimeZone`; assert values (UTC instant, microseconds, decimal extremes, NULLs, non-ASCII strings, `''` vs NULL), the Delta schema and protocol, and that a rerun writes nothing. Characterisation tests record the type mismatches delta-rs casts silently (decimal scale rounded, double into decimal, naive timestamp read as UTC) and those it rejects (overflow, NULL key). Result: the publish step (gold spec) must compare the source schema with the target before merging; casts alone would not catch a rounding. See `docs/spikes/001-findings.md`.
+  - T11b, with dbt, **local-only**: `dbtRunner` builds a model from `delta_scan` of a local table; result → Arrow → delta-rs MERGE as in T11a. Telemetry is off (`DO_NOT_TRACK=1`) in the dbt configuration and the tests. The profile holds no credentials.
+  - Moved to the gold spec: dbt reading `az://`. Planned approach: a dbt-duckdb plugin whose `configure_connection(conn)` calls `configure_duckdb`, so the key is not in the profile; a test that it does not appear in dbt's console output, `logs/dbt.log` or `target/`.
 - SQ-6: assert table protocol (min reader/writer versions, features) matches what the helper pins and that DuckDB reads it (local tables; Azurite is SQ-2).
+
+## Carried to the gold spec
+- **The publish step compares schemas before `MERGE`.** delta-rs 1.7.0 casts a source column of another type to the target type without any error, and the cast can change the value: a source `DECIMAL(10,3)` 12.345 merged into a `decimal(10,2)` column is stored as 12.35 (SQ-4, `test_delta_rs_silently_casts_a_mismatched_source`). So the publish step must compare the source Arrow schema with the target Delta schema and refuse to merge on any type difference (the time zone label of a timestamp excepted: it does not change the instant). dbt model contracts make gold models produce the exact types. Explicit casts are no substitute: a DuckDB cast to `DECIMAL(10,2)` rounds just as silently.
+- dbt reading `az://`, with credentials through a dbt-duckdb plugin (see Spike test design, SQ-4).
 
 ## Risks
 - DuckDB's Azure/delta extensions with a custom endpoint (SQ-2) — most likely failure; fallback defined.
 - Azurite vs ADLS concurrency semantics (SQ-3) — re-check in week 6.
-- dbt-duckdb (SQ-4) configures its own DuckDB connection, so `configure_duckdb` does not protect a secret passed through a dbt profile — check in T11.
+- dbt-duckdb configures its own DuckDB connection, so `configure_duckdb` does not protect a secret passed through a dbt profile. Not exercised in 001 (dbt is local-only); moved to the gold spec, together with the `az://` dbt test.
 
 ## Related ADRs
 0001, 0009, 0010, 0011 (amended: `az://` only), 0013.
