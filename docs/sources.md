@@ -1,7 +1,7 @@
 # Data sources — discovery notes
 
 > Living document. Findings from manual API checks; refine during spec 001 (T13) and spec 002.
-> Status legend: ✅ verified manually · ❓ to verify
+> Status legend: ✅ verified manually · 📄 official documentation · 👁 observation · ❓ to verify
 
 ## EIA Open Data API v2 (US — EIA-930 Hourly Electric Grid Monitor)
 
@@ -9,18 +9,25 @@
 |---|---|
 | Auth | API key as `api_key` query parameter ✅ |
 | Endpoint | `https://api.eia.gov/v2/electricity/rto/region-data/data/` ✅ (demand/forecast/net generation/interchange by balancing authority) |
-| Other endpoints | `.../rto/fuel-type-data/data/` (generation by fuel type) ❓, `.../rto/interchange-data/data/` (BA-to-BA) ❓ |
-| Time format | `period` like `2026-11-20T08` (`YYYY-MM-DD"T"HH24`), with `frequency=hourly` ✅ — confirm it is UTC (vs `local-hourly`) ❓ |
+| Other endpoints | `.../rto/fuel-type-data/data/` (generation by fuel type), `.../rto/interchange-data/data/` (BA-to-BA): both routes exist 📄 ([OpenAPI file](https://www.eia.gov/opendata/eia-api-swagger.zip), `paths`) |
+| Time format | `period` like `2026-11-20T08` (`YYYY-MM-DD"T"HH24`), with `frequency=hourly` ✅ — UTC 👁 2026-12-03: the [EIA API Dashboard](https://www.eia.gov/opendata/browser/electricity/rto/region-data) (`region-data`, "Frequency") showed "hourly (UTC)"; no copy was saved |
+| `start` / `end` | Partial: both appear inclusive ([API documentation](https://www.eia.gov/opendata/documentation.php), "APIv2 Patch Notes", v2.1.11); not confirmed for hourly data ❓ (spec 002) |
 | Values | Returned as **strings** (e.g. `"23260"`) with `value-units` → must cast and validate ✅ |
 | Revisions | Values are revised after publication → reprocessing window (ADR-0005) |
 
 ### Findings that shape the design
 1. **Max 5,000 rows per JSON response.** The API returns a `warnings` entry ("incomplete return") and a `response.total` count when the limit is hit. ✅
    → Ingestion must **paginate with `offset`/`length`** until `total` is reached, and/or split the time window into chunks. Treat the "incomplete return" warning as an error if pagination is not complete. (Spec 002.)
+   → `length` is the number of rows to return (max 5,000 in JSON), `offset` the number of rows to skip 📄 ([API documentation](https://www.eia.gov/opendata/documentation.php), "Pagination"; [FAQ](https://www.eia.gov/opendata/faqs.php), "The Data is Wrong"). Always send an explicit `sort`.
 2. **Several series types share the same endpoint**, identified by `type`: `D` (demand), `DF` (day-ahead demand forecast), `NG` (net generation), `TI` (total interchange). ✅
    → Always request/filter explicitly by `type` (`facets[type][]=...`).
    → **Forecasts (`DF`) have future timestamps** (e.g. `2026-11-20T08` returned on 2026-11-19). Freshness checks and watermarks **must be computed per type**, never from the max timestamp across all types — otherwise forecasts make stale actuals look fresh.
-3. Rate limits ❓ · historical coverage ❓ · license/attribution: cite "U.S. Energy Information Administration (EIA)" ❓
+3. **Rate limits:** about 9,000 requests per hour sustained, bursts below 5 per second; on exceeding, the key gets a temporary ban (seconds to minutes, rarely over an hour). 📄 ([FAQ](https://www.eia.gov/opendata/faqs.php), "API Throttles")
+4. **Historical coverage:** the API starts at 2019-01-01; earlier data is only in downloadable files. 📄 ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), introduction)
+5. **License/attribution:** public domain; cite "Source: U.S. Energy Information Administration" with the publication date. 📄 ([Copyrights and Reuse](https://www.eia.gov/about/copyrights_reuse.php), "Public domain and use of EIA content")
+6. To verify: whether the API's `period` marks the **end** of the hour, as EIA-930 published data does ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Time reporting") ❓ (spec 002)
+7. To verify: whether EIA responses echo `api_key`; check with a real response before storing raw payloads in bronze ❓ (spec 002)
+8. 👁 2026-12-03: data routes (`region-data`, `retail-sales`) return HTTP 503 with a valid key; metadata routes return 200. Cause not established; email to EIA support pending.
 
 ## ENTSO-E Transparency Platform (Europe)
 
@@ -29,20 +36,23 @@
 | Auth | `securityToken` query parameter ✅ |
 | Base URL | `https://web-api.tp.entsoe.eu/api` ✅ |
 | Verified request | Actual total load: `documentType=A65&processType=A16&outBiddingZone_Domain=10YNL----------L&periodStart=YYYYMMDDHHMM&periodEnd=YYYYMMDDHHMM` ✅ |
-| Other documents | Generation per type (`A75`), day-ahead prices (`A44`), physical flows (`A11`) ❓ |
+| Other documents | Generation per type (`A75`), prices (`A44`; day-ahead with `contract_MarketAgreement.type=A01`), physical flows (`A11`) 📄 (codes: [Code List v36](https://eepublicdownloads.entsoe.eu/clean-documents/EDI/Library/Core/entso-e-code-list-v36r0.pdf), "StandardDocumentTypeList"; usage: [API collection](https://documenter.getpostman.com/view/7009892/2s93JtP3F6), 16.1.B&C, 12.1.D, 12.1.G; its publisher is not verified) |
 | Format | **XML**, IEC 62325 schemas, e.g. `GL_MarketDocument` in namespace `urn:iec62325.351:tc57wg16:451-6:generationloaddocument:3:0` ✅ |
 | Time | `periodStart`/`periodEnd` in UTC, format `YYYYMMDDHHMM` ✅ |
 
 ### Findings that shape the design
 1. **Namespaced XML.** The parser must handle namespaces explicitly (namespace differs per document type — generation/load vs. market/price documents). ✅
 2. **Each `TimeSeries` carries its own `Period` with a `resolution`** (e.g. `PT15M`, `PT60M`) and `Point`s indexed by `position`. Timestamps must be computed as `period_start + (position - 1) × resolution`. ❓ verify on real payloads (spec 003)
-3. Points may be omitted when values repeat (curve type `A03`) ❓ → must forward-fill if so.
-4. Rate limits ❓ · error responses (`Acknowledgement_MarketDocument`) ❓ · license/attribution ❓
+3. **Curve type `A03`:** blocks have variable size 📄 ([Code List v36](https://eepublicdownloads.entsoe.eu/clean-documents/EDI/Library/Core/entso-e-code-list-v36r0.pdf), "StandardCurveTypeList"). Inference: points may be omitted: not stated in the sources read; the `A44` example in the [API collection](https://documenter.getpostman.com/view/7009892/2s93JtP3F6) has no position 14. Inference: each value lasts until the next block starts → must forward-fill; confirm on real payloads (spec 003). `A03` is the API default (API collection, `curveType`).
+4. **Rate limit (partial):** conflicting, not resolved. [Query Response](https://transparencyplatform.zendesk.com/hc/en-us/articles/15727773247124) (search snippet, page not opened): 400 requests per minute per unique IP, HTTP 429. [API Rate Limit](https://transparencyplatform.zendesk.com/hc/en-us/articles/12783148966036-API-Rate-Limit-Part-1) (search snippet, page not opened): the limit is per token. ❓ (spec 003)
+5. **Error responses, `Acknowledgement_MarketDocument` (partial):** HTTP 200 with reason 999 = no matching data; HTTP 400 with reason 999 = invalid query parameters; HTTP 429 = too many requests (limit: see item 4); HTTP 401 = missing or invalid security token. Source: [Query Response](https://transparencyplatform.zendesk.com/hc/en-us/articles/15727773247124) (search snippet, page not opened) ❓ (spec 003)
+6. **License/attribution (partial):** name the ENTSO-E Transparency Platform as the source 📄 ([Terms of Use, 2018](https://eepublicdownloads.entsoe.eu/clean-documents/mc-documents/transparency-platform/ENTSOE_Transparency_Terms_Conditions.pdf), section 5). The current terms and the list of freely re-usable data were not read ❓ (spec 003)
+7. 👁 2026-12-03: `check-credentials` returned OK with the 30 s timeout (11:56:43Z, 11:57:53Z, 13:04:34Z). With the earlier 10 s timeout, two of four runs timed out.
 
 ## Open-Meteo (weather)
 
 | Item | Notes |
 |---|---|
-| Auth | None ❓ |
-| Endpoints | Forecast and historical archive APIs ❓ |
-| Rate limits / license | ❓ (non-commercial use terms) |
+| Auth | None for non-commercial use; `apikey` is "Only required to commercial use to access reserved API resources for customers" 📄 ([docs](https://open-meteo.com/en/docs), `apikey`) |
+| Endpoints | Forecast `/v1/forecast` and historical archive `/v1/archive` (from 1940) 📄 ([forecast docs](https://open-meteo.com/en/docs), [historical docs](https://open-meteo.com/en/docs/historical-weather-api)) |
+| Rate limits / license | Free API is non-commercial only: less than 600 calls per minute, 5,000 per hour and 10,000 per day; data under CC BY 4.0 (attribution required) 📄 ([terms](https://open-meteo.com/en/terms), "Non-Commercial Use"; [licence](https://open-meteo.com/en/licence)) |
