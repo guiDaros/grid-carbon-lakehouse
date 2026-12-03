@@ -1,25 +1,87 @@
 # 001 — Storage spike findings
 
-Run on 2026-11-30 and 2026-12-01 (T8) and on 2026-12-01 (T9: SQ-2 and DuckDB redaction; T10:
-SQ-3; T11a: SQ-4 round trip, on Windows and Linux). The dbt criterion of SQ-4 is deferred to
-the gold spec (see SQ-4, "dbt criterion: not verified in spec 001"). CI (Ubuntu) passed on
-the T8 and T9 code, including the integration job; the SQ-3 and SQ-4 tests have not yet run
-in CI.
+Integration runs of the final tests were recorded on Windows 11 (2026-12-02T01:26Z) and in a Linux
+x86_64 container (01:27Z), 64 passed on each: **not verified**, no log is retained. The storage
+code and the spike tests have not changed since commit `2efb845` (2026-12-02T01:30Z, `git log`).
+Dates without a time are local (UTC-3); times marked `Z` are UTC.
+
+How to read the evidence: a named test is in `tests/integration/`. An **ad-hoc probe** is a
+one-off command with no test. **Output not retained** means the claim was recorded here during
+the work, but no command output was found for it when this file was checked on 2026-12-03;
+such a claim is **open** until it is re-run.
 
 ## Summary
 
-| Question | Result | In one line |
-|---|---|---|
-| SQ-1: delta-rs create, append, `MERGE` on `file://` and `az://` | **PASS** | Works on both, including a local path with a space. |
-| SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** (Linux and Windows) | Same rows as delta-rs after a `MERGE`; no fallback needed. The endpoint test no longer checks the error text, which differs on Windows. |
-| SQ-3a: two concurrent appends on Azurite both succeed | **PASS** (Azurite only) | delta-rs's own commit retries let the second writer through; no fallback needed. |
-| SQ-3b: of two concurrent updates of a row, exactly one wins | **PASS** (Azurite only) | The other raises `CommitFailedError`; so do concurrent merges of different rows. |
-| SQ-4: DuckDB → Arrow → delta-rs `MERGE` keeps types | **PASS** (with a fallback for the publish step) | Exact types survive; a source of another type is cast silently, sometimes changing the value. dbt criterion deferred to gold spec |
-| SQ-5: re-running a `MERGE` is idempotent | **PASS** | Needs a change predicate on the update clause. |
-| SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
-| DuckDB setup errors do not expose the account key | **PASS** (with a fix) | Raw DuckDB quotes the key; `configure_duckdb` drops its message. Setup only. |
-| Redaction of delta-rs errors logged through our logger | **NOT VERIFIED** | The 403 did not echo the key, so it does not exercise the redactor. |
-| Endpoint option | **Fixed** | `use_emulator=true` made delta-rs ignore the configured endpoint; it is now explicitly `false`. |
+CI results are known for PR #7 only (T9: the SQ-2 and DuckDB setup redaction rows). `gh pr checks 7`
+on 2026-12-02 showed four successful checks: gitleaks, integration, lint + types, unit tests. The
+SQ-2 endpoint test was relaxed after that PR (see SQ-2). Other PRs were not checked, so their
+CI entries are "not verified".
+
+The Linux column rests on the T9 and T10 output below. No test output is retained for Windows, or
+for SQ-4 on any platform, so those entries are "not verified" and SQ-4's PASS is as recorded.
+
+| Question | Result | Windows | Linux | CI | In one line |
+|---|---|---|---|---|---|
+| SQ-1: delta-rs create, append, `MERGE` on `file://` and `az://` | **PASS** | not verified | passed | not verified | Works on both, including a local path with a space. |
+| SQ-2: DuckDB `delta_scan` of a delta-rs table on Azurite | **PASS** | not verified | passed | passed (PR #7) | Same rows as delta-rs after a `MERGE`; no fallback needed. |
+| SQ-3: concurrent writers on Azurite | **PASS** (Azurite only) | not verified | passed | not verified | SQ-3a: two appends both commit, through delta-rs's commit retries. SQ-3b: of two concurrent `MERGE`s one commits and the other raises `CommitFailedError`, even for different rows. |
+| SQ-4: DuckDB → Arrow → delta-rs `MERGE` keeps types | **PASS** (with a fallback for the publish step) | not verified | not verified | not verified | Exact types survive; a source of another type is cast silently, sometimes changing the value. dbt criterion deferred to the gold spec. |
+| SQ-5: re-running a `MERGE` is idempotent | **PASS** | not verified | passed | not verified | Needs a change predicate on the update clause. |
+| SQ-6: pinned protocol, readable by DuckDB | **PASS** (with a fallback) | not verified | passed | not verified | DuckDB must be given a plain local path: it cannot read a `file:///` URI on Windows. |
+| Redaction: DuckDB setup errors do not expose the account key | **PASS** (with a fix) | not verified | passed | passed (PR #7) | Raw DuckDB quotes the key; `configure_duckdb` drops its message. Setup only. |
+| Redaction: delta-rs errors logged through our logger | **NOT VERIFIED** | not verified | not verified | not verified | The tests pass, but the 403 did not echo the key, so they do not exercise the redactor. |
+| Endpoint: delta-rs connects to the configured endpoint | **PASS** (with a fix) | not verified | passed | not verified | `use_emulator=true` made delta-rs ignore the endpoint; it is now explicitly `false`. |
+
+## Open
+
+What this spike does not prove:
+
+- **ADLS behaviour.** Everything on `az://` ran against Azurite. Concurrency (SQ-3) and access
+  have to be re-checked on ADLS in week 6.
+- **Redaction of delta-rs errors: NOT VERIFIED.** No delta-rs error that carried a credential
+  was produced, so the redactor was not exercised on one.
+- **The dbt criterion of SQ-4.** Not verified; deferred to the gold spec.
+- **EIA data endpoints: open, AC-4 is pending.** They return HTTP 503; the cause is not
+  established.
+  - **Key complete** (40 characters, as reported by the human), all on 2026-12-03:
+    - `check-credentials`, reported at 2026-12-03T13:04:20Z: EIA 503, ENTSO-E OK.
+    - `curl` on `region-data` data: 503 (time not recorded).
+    - `curl` on `retail-sales` data (`frequency=monthly`, `data[0]=revenue`, `length=1`): 503 (time
+      not recorded; the human reported 13:13 UTC, it was not logged).
+  - Metadata endpoints return HTTP 200 with the same key (time not recorded):
+    `https://api.eia.gov/v2/`, `/v2/electricity/` and `/v2/electricity/rto/region-data/`.
+  - **Key not confirmed:** earlier attempts, all 503, in UTC: 2026-12-02 22:35:57, 22:40:51,
+    22:42:17, 22:42:54, 22:44:32; 2026-12-03 11:56:41, 11:57:42. They may have used an incomplete
+    copy of the key, which was corrected later.
+  - Two data routes were unavailable on the same day, which suggests the EIA data service rather
+    than the route; this is not established. An email to EIA support is pending (no reply recorded).
+- **Claims marked "not verified (output not retained)"** in the sections below:
+  - SQ-1: the failure with a directory named `a%20b`.
+  - SQ-2: the first Windows run and its error 12029.
+  - SQ-4: the `IS DISTINCT FROM` error text, the silent rounding of a DuckDB cast, and the dbt
+    dependency facts.
+  - SQ-6: the nanosecond, naive-append and URI-form probes, reading the raw `file:///` URI (Windows
+    failure, Linux pass), and the offline `INSTALL delta` check.
+  - DuckDB setup errors: the results of the first T9 test version, including the 403 on scan.
+  - Endpoint: the environment-variable probes, the three failing cases and the 25–29 s timing.
+  - Other observations: the Windows time zone errors.
+
+**ENTSO-E: not open.** With the 30 s timeout (`main` at `376c6f3`), three runs were reported OK:
+2026-12-03T11:56:43Z, 2026-12-03T11:57:53Z and 2026-12-03T13:04:34Z. It is not known whether the
+last one and the `check-credentials` run reported at 13:04:20Z are one run: no log line with a
+`run_id` is in the repository.
+
+With the earlier 10 s timeout, of four runs on 2026-12-02, two were OK and two timed out. The
+timeout was raised after an unauthenticated probe took 17.6 s. Both are recorded in `design.md` and
+in a comment in `src/gridcarbon/sources/credentials.py`; the runs and the probe themselves are
+**not verified** (no log).
+
+The EIA, ENTSO-E and `gh pr checks 7` results are as reported by the human: not verified from the
+repository, which does not hold their output.
+
+**T13 is ticked.** The claims that blocked it are marked "not verified (output not retained)"
+and listed above under Open. AC-4 is still open, and the ADR statuses (AC-7) are for the human
+to update.
 
 ## Versions
 
@@ -27,13 +89,25 @@ in CI.
 |---|---|
 | deltalake (delta-rs) | 1.7.0 |
 | duckdb | 2.0.1 |
-| DuckDB `delta` extension | f41762b37b (repository `core`; Windows in T8, `linux_amd64` in T9) |
-| DuckDB `azure` extension | bf93a0af8f (repository `core`; `linux_amd64` in T9, `windows_amd64` in T11a) |
+| httpx | 0.29.0 |
+| DuckDB `delta` extension | f41762b37b (repository `core`; `windows_amd64` on 2026-12-03, `linux_amd64` in T9) |
+| DuckDB `azure` extension | bf93a0af8f (repository `core`; `windows_amd64` on 2026-12-03, `linux_amd64` in T9) |
 | azure-storage-blob | 12.31.1 (test fixtures only) |
 | arro3-core | 0.9.1 (installed by deltalake; builds test data, and reads DuckDB results in SQ-4) |
-| Azurite | 3.38.0, pinned by digest in `docker-compose.yml` |
-| Python | 3.12.16 (T8, T11a on both platforms); 3.12.3 (T9, T10) |
-| Platforms | Windows 11 (local, T8 and T11a); Linux x86_64 (`python:3.12-slim` container in T8 and T11a, local host in T9 and T10) |
+| Azurite | 3.38.0, `sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec` (from `docker-compose.yml`; the release is the comment there) |
+| Python | 3.12.16 (Windows on 2026-12-03; T8 and T11a: not verified); 3.12.3 (T9, T10) |
+| Platforms | Linux x86_64 (local host, T9 and T10). Not verified: Windows 11 (local) and a `python:3.12-slim` container, T8 and T11a |
+
+Versions on Windows (abbreviated, not raw output); the last line lists the DuckDB extensions:
+
+```text
+2026-12-03T12:23:50Z
+$ uv run python --version
+Python 3.12.16
+$ uv run python -c "import deltalake, duckdb, httpx; print(deltalake.__version__, duckdb.__version__, httpx.__version__)"
+1.7.0 2.0.1 0.29.0
+[('azure', 'bf93a0af8f', 'core', True), ('delta', 'f41762b37b', 'core', True)]
+```
 
 Output of the T9 run, as printed (pytest output trimmed to its result lines):
 
@@ -69,17 +143,18 @@ uv run pytest -m integration -rxXs
 
 | Platform | Integration | Unit (`uv run pytest`) | xfail |
 |---|---|---|---|
-| Windows 11 | 42 passed | 460 passed | none |
-| Linux container | 42 passed | 460 passed | none |
+| Windows 11 | 42 passed | 460 passed | none (run not verified) |
+| Linux container | 42 passed | 460 passed | none (run not verified) |
 | Linux host (T9) | 46 passed | 460 passed | none |
 | Linux host (T10) | 51 passed | 460 passed | none |
-| Windows 11 (T11a, before the SQ-2 test change) | 63 passed, 1 failed (SQ-2 endpoint test, see SQ-2) | 460 passed | none |
-| Windows 11 (T11a, final) | 64 passed | 460 passed | none |
-| Linux container (T11a, final) | 64 passed | 460 passed | none |
+| Windows 11 (T11a, before the SQ-2 test change) | 63 passed, 1 failed (SQ-2 endpoint test, see SQ-2) | 460 passed | none (run not verified) |
+| Windows 11 (T11a, final) | 64 passed | 460 passed | none (run not verified) |
+| Linux container (T11a, final) | 64 passed | 460 passed | none (run not verified) |
 
-The Linux run used a temporary container sharing the Azurite container's network, with the
-repository's non-ignored files copied in (no `.env`). It is not the GitHub Actions runner:
-**CI (Ubuntu) has not yet run this code.**
+The Linux container runs used a temporary container sharing the Azurite container's network,
+with the repository's non-ignored files copied in (no `.env`). It is not the GitHub Actions
+runner. The unit suite has grown since (T12 added tests): 512 passed on Windows on 2026-12-03,
+and the integration suite was not re-run that day (both not verified).
 
 ## SQ-1 — PASS
 
@@ -98,10 +173,10 @@ space, and Azurite.
 **Fallback:** none needed.
 
 **Edge case found (not fixed):** a local directory whose name literally contains a percent
-escape fails. For a directory `a%20b`, `table_uri` correctly gives `a%2520b`, but delta-rs
-1.7.0 decodes it twice and `create_table` raises `DeltaError` (it looks for `...\a b\...`).
-Observed with an ad-hoc call to `table_uri` + `create_table`; no test covers it. It fails
-loudly, and the fix is to avoid `%` in the storage path.
+escape fails. For a directory `a%20b`, `table_uri` correctly gives `a%2520b`, but delta-rs 1.7.0
+decodes it twice and `create_table` raises `DeltaError` (it looks for `...\a b\...`). Observed
+with an ad-hoc call to `table_uri` + `create_table`; no test covers it: not verified (output not
+retained). It fails loudly, and the fix is to avoid `%` in the storage path.
 
 ## SQ-2 — PASS
 
@@ -115,18 +190,18 @@ extensions and DuckDB set up by `storage.configure_duckdb`.
 
 - The rows include microsecond UTC timestamps and a NULL. Column types were not checked on
   `az://`: SQ-6 checks them locally and SQ-4 covers the round trip.
-- Run on Linux (T9). **CI has not run these tests.**
-- First Windows run (2026-12-01, T11a): `test_duckdb_reads_the_az_table` passed.
+- First Windows run (2026-12-01, T11a), not verified (output not retained):
+  `test_duckdb_reads_the_az_table` passed.
   `test_duckdb_connects_to_the_configured_endpoint` failed on its message assertions only: the
   scan did fail with an `IOException`, but on Windows the message (`Error Code: 12029: A
   connection with the server could not be established.`) names no port. On Linux (T9) it
-  named the dead port and not the real one.
+  named the dead port and not the real one (output not retained).
 - **Change (2026-12-01, human decision):** the test no longer checks the message, only that
   the scan raises `IOException`. That still proves the endpoint is used: the table exists on
   the real Azurite and the account and key are correct, so the scan can only fail because it
   went to the dead endpoint. What is lost: the test no longer shows which host was contacted.
   The delta-rs checks in `test_spike_endpoint.py` still assert the port in the message; they
-  pass on Windows and Linux.
+  pass on Linux (Windows: not verified).
 
 **Fallback:** none needed.
 
@@ -166,7 +241,8 @@ $ uv run pytest
 ====================== 460 passed, 51 deselected in 2.00s ======================
 ```
 
-The five SQ-3 tests then passed in each of 23 further consecutive runs on the same machine.
+The five SQ-3 tests then passed in each of 23 further consecutive runs on the same machine
+(output not retained).
 
 **Limitation: this does not prove ADLS.** Azurite is an emulator. Whether ADLS rejects the
 second creation of a commit file in the same way was not tested, nor were throttling, network
@@ -197,8 +273,9 @@ dbt with `az://` moved to the gold spec (see `design.md`).
 **Evidence:** `tests/integration/test_spike_sq4.py`, on a local table created by
 `create_table`. DuckDB builds the rows with SQL, hands them over through the Arrow C stream
 interface (`RecordBatchReader.from_arrow(relation)`, no pyarrow), and delta-rs merges them.
-Every DuckDB-side test runs with the session `TimeZone` set to `UTC` and to
-`America/Sao_Paulo`.
+The export, round-trip, re-run and wider-decimal tests run with the session `TimeZone` set to
+`UTC` and to `America/Sao_Paulo`. The silent-cast tests run only with `America/Sao_Paulo`. The
+rejected-value tests (decimal overflow, NULL key) do not set it.
 
 | Check | Result |
 |---|---|
@@ -214,20 +291,20 @@ during `MERGE` without any error, and some of those casts change the value (test
 characterisation):
 
 - `DECIMAL(10,3)` 12.345 is stored as **12.35** (rounded).
-- `DOUBLE` 0.1 + 0.2 is stored as 0.30 (any float is accepted into a decimal column).
+- `DOUBLE` 0.1 + 0.2 is stored as 0.30 (only `DOUBLE` was tested).
 - A naive `TIMESTAMP` 12:00:00.123456 is stored as **12:00 UTC**, even with the session in
   `America/Sao_Paulo`, where it was meant as 15:00 UTC.
 
-DuckDB's nullability (every exported field nullable) is not a problem: delta-rs checks the
-values, not the declared nullability.
+A NULL key is rejected by value (see the table). How DuckDB declares the nullability of the
+exported fields is not asserted by any test.
 
-**Fallback (for the publish step, gold spec):** do not rely on `MERGE`'s implicit casts.
-Before merging, the publish step compares the source Arrow schema with the target's and
-refuses any type difference, except the time zone label of a timestamp, which only names the
-zone the instant is displayed in. dbt model contracts make the gold models produce the exact
-types. Explicit casts alone, as the requirement's fallback reads, would not be enough: a
-DuckDB cast to `DECIMAL(10,2)` rounds just as silently. Nothing was added to `src/` in 001,
-as no publish step exists yet.
+**Fallback (for the publish step, gold spec):** do not rely on `MERGE`'s implicit casts. Before
+merging, the publish step compares the source Arrow schema with the target's and refuses any
+type difference, except the time zone label of a timestamp, which only names the zone the
+instant is displayed in. dbt model contracts make the gold models produce the exact types.
+Explicit casts alone, as the requirement's fallback reads, would not be enough: a DuckDB cast to
+`DECIMAL(10,2)` rounds just as silently: not verified (output not retained). Nothing was added
+to `src/` in 001, as no publish step exists yet.
 
 ### Rule: parenthesise every `IS DISTINCT FROM` in delta-rs 1.7.0 predicates
 
@@ -235,7 +312,8 @@ In a `MERGE` predicate, delta-rs 1.7.0 parses
 `target.a IS DISTINCT FROM source.a OR target.b IS DISTINCT FROM source.b` as
 `target.a IS DISTINCT FROM (source.a OR target.b) ...`, and the `MERGE` fails with
 `type_coercion ... Cannot infer common argument type for logical boolean operation
-Decimal128(10, 2) OR Boolean` (seen in T11a, before the parentheses were added).
+Decimal128(10, 2) OR Boolean` (seen in T11a, before the parentheses were added; the error text is
+not verified (output not retained)).
 
 **Rule:** wrap each comparison in its own parentheses:
 `(target.a IS DISTINCT FROM source.a) OR (target.b IS DISTINCT FROM source.b)`. It applies to
@@ -246,7 +324,8 @@ rule is mandatory, not a fix to apply when an error shows up. Re-check on a delt
 ### dbt criterion: not verified in spec 001
 
 The criterion "dbt model built from `delta_scan` through `dbtRunner`" (T11b) was not run, and
-is moved to the gold spec. Reason: the dependency set was not within the approval.
+is moved to the gold spec. Reason: the dependency set was not within the approval. The dependency
+facts below are not verified (output not retained):
 
 - The dbt-core 1.12.x line requires `dbt-core-experimental-parser` (2.0.11 was pulled by the
   dbt-duckdb 1.11.1 install): a Rust binary of about 275 MB, downloaded from github.com at
@@ -281,10 +360,10 @@ tested.
 
 | Check | Windows | Linux |
 |---|---|---|
-| Protocol is reader 1 / writer 2, no features, after create, append and `MERGE` (local and `az://`) | PASS | PASS |
-| `create_table` rejects a schema needing a feature, writing nothing (local and `az://`) | PASS | PASS |
-| DuckDB `delta_scan` of `duckdb_location(table_uri(...))`, local | PASS | PASS |
-| DuckDB `delta_scan` of the raw `file:///` URI, local (before the fallback) | **FAIL** | PASS |
+| Protocol is reader 1 / writer 2, no features, after create, append and `MERGE` (local and `az://`) | not verified | PASS |
+| `create_table` rejects a schema needing a feature, writing nothing (local and `az://`) | not verified | PASS |
+| DuckDB `delta_scan` of `duckdb_location(table_uri(...))`, local | not verified | PASS |
+| DuckDB `delta_scan` of the raw `file:///` URI, local (before the fallback): not verified (output not retained) | **FAIL** | PASS |
 
 DuckDB reading `az://` tables is covered by SQ-2.
 
@@ -293,17 +372,18 @@ DuckDB reading `az://` tables is covered by SQ-2.
 With `delta.minReaderVersion=1` and `delta.minWriterVersion=2` configured, delta-rs still
 creates a 3/7 table with `timestampNtz` when the schema has a timestamp without time zone,
 without any error (test `test_delta_rs_alone_upgrades_...`). An ad-hoc probe showed that
-nanosecond UTC timestamps also add `timestampNanos`. `create_table` therefore first creates
-the schema on a throwaway local table and raises `ValueError` if the resulting protocol
-differs from the pinned one.
+nanosecond UTC timestamps also add `timestampNanos`: not verified (output not retained).
+`create_table` therefore first creates the schema on a throwaway local table and raises
+`ValueError` if the resulting protocol differs from the pinned one.
 
 This guards table creation only. A later schema evolution (`schema_mode="merge"`) does not go
 through `create_table`. An append with a naive timestamp into a UTC column was rejected with
-`SchemaMismatchError` (ad-hoc probe).
+`SchemaMismatchError` (ad-hoc probe): not verified (output not retained).
 
 ### The Windows failure
 
-Recorded on 2026-11-30, when the test passed the `table_uri` value straight to `delta_scan`:
+Recorded on 2026-11-30, when the test passed the `table_uri` value straight to `delta_scan`. The
+error text and the probes below are not verified (output not retained):
 
 ```
 _duckdb.IOException: IO Error: Cannot open file "D:\C:\Users\<user>\AppData\Local\Temp\...\lake with space\silver\eia\spike_duckdb\part-00000-....snappy.parquet": The filename, directory name, or volume label syntax is incorrect.
@@ -325,7 +405,7 @@ unchanged. `table_uri` is still the only function that builds table paths. Unit 
 Windows and POSIX paths on whichever platform runs them, including spaces, `#`, `%` and a
 non-ASCII letter.
 
-**Rule for T9 and T11:** every URI given to DuckDB or dbt for `delta_scan` goes through
+**Rule:** every URI given to DuckDB or dbt for `delta_scan` goes through
 `duckdb_location`. Nothing enforces this yet. No test reads the raw URI any more, so a DuckDB
 release that fixes it will go unnoticed.
 
@@ -336,7 +416,7 @@ The extension is not built into the DuckDB package. With an empty extension dire
 (`Failed to download extension "delta" at URL "http://extensions.duckdb.org/v2.0.1/windows_amd64/delta.duckdb_extension.gz"`);
 it succeeds online, and later offline runs work from the cache
 (`~/.duckdb/extensions`). Checked ad hoc by setting `extension_directory` to an empty folder
-and `http_proxy` to a closed port.
+and `http_proxy` to a closed port: not verified (output not retained).
 
 The `azure` extension is installed the same way (`INSTALL azure`); its offline behaviour was not
 checked.
@@ -351,10 +431,11 @@ dependency, though not a data API call), and a production image will need them p
 DuckDB 2.0.1 parser errors quote the failing SQL, cut to a window around the error. The
 `CREATE SECRET` statement holds the whole connection string, account key included.
 
-The first version of the T9 test broke the statement in five ways and used a wrong key, with
-`AccountKey` before `BlobEndpoint`. All six cases passed, **which was misleading**: in the syntax
-errors, the cut happened to leave out all of the key, or all but its `==` padding. An ad-hoc probe with
-a fake 88-character key then showed (longest run of key characters found):
+This paragraph is not verified (output not retained). The first version of the T9 test broke the
+statement in five ways and used a wrong key, with `AccountKey` before `BlobEndpoint`. All six
+cases passed, **which was misleading**: in the syntax errors, the cut happened to leave out all
+of the key, or all but its `==` padding. An ad-hoc probe with a fake 88-character key then
+showed (longest run of key characters found; output not retained):
 
 | Connection string order and breakage | Exception text | Redacted log |
 |---|---|---|
@@ -386,14 +467,16 @@ connection string and a syntax error after that string:
 | `test_configure_duckdb_does_not_expose_the_key`: key absent, whole or any 12-character run, from the exception text and traceback, the structured log and the console | PASS |
 
 The second test was also run once against two unprotected replacements of the function (plain
-execution; same class and message but with the original error as cause). It failed both times.
+execution; same class and message but with the original error as cause). It failed both times
+(output not retained).
 
 Not covered:
 
 - Errors after setup, such as from `delta_scan`. A wrong key gave a 403 on scan that did not
-  contain the key (observed in the first version of the test; no test covers it now).
+  contain the key (observed in the first version of the test; no test covers it now):
+  not verified (output not retained).
 - Callers that execute `duckdb_setup_statements` themselves. Nothing enforces the use of
-  `configure_duckdb`, and dbt-duckdb (T11) configures its own connection.
+  `configure_duckdb`, and dbt-duckdb (gold spec) configures its own connection.
 
 ## Redaction of delta-rs errors logged through our logger — NOT VERIFIED
 
@@ -435,16 +518,17 @@ account name and full request URL, which are not secrets with shared-key authent
 ## Endpoint option — fixed
 
 **Found (2026-11-30):** with `use_emulator=true`, delta-rs 1.7.0 ignored the `endpoint` option
-and connected to `127.0.0.1:10000`, or to `AZURITE_BLOB_STORAGE_URL` if set. It went unnoticed
+and connected to `127.0.0.1:10000`, or to `AZURITE_BLOB_STORAGE_URL` if set (the variable:
+not verified (output not retained)). It went unnoticed
 because the configured value equalled the default.
 
 **Fix (2026-12-01):** `delta_storage_options` sets `use_emulator=false` and passes
 `BlobEndpoint` as the endpoint, account path included (only a trailing `/` is removed). The
 connection string must therefore carry the account path, as the standard Azurite one does.
 
-Removing the option was not enough: the environment variable
-`AZURE_STORAGE_USE_EMULATOR=true` turned emulator mode back on (ad-hoc probe, then three
-failing test cases before the explicit `false` was added). The explicit value overrides it.
+Removing the option was not enough: the environment variable `AZURE_STORAGE_USE_EMULATOR=true`
+turned emulator mode back on (ad-hoc probe, then three failing test cases before the explicit
+`false` was added): not verified (output not retained). The explicit value overrides it.
 
 **Evidence:**
 
@@ -459,22 +543,21 @@ failing test cases before the explicit `false` was added). The explicit value ov
 
 An ad-hoc probe also showed that the environment variables `AZURE_STORAGE_ENDPOINT` and
 `AZURITE_BLOB_STORAGE_URL` do not override the `endpoint` option outside emulator mode. Other
-`AZURE_*` variables were not checked.
+`AZURE_*` variables were not checked. This probe is not verified (output not retained).
 
 With delta-rs's default retries, a refused connection took about 25–29 seconds to fail on
-Windows; the tests set `max_retries=0`.
+Windows: not verified (output not retained). The tests set `max_retries=0`.
 
 ## Other observations
 
-- **Windows has no time zone database for Python.** DuckDB cannot return a `TIMESTAMPTZ` as a
-  Python `datetime` with `TimeZone='UTC'` (`Install the 'tzdata' package`), and arro3's
-  `to_pylist()` raised `ZoneInfoNotFoundError` on UTC timestamps. The tests read integers
-  instead.
-  **Correction (2026-12-01):** this is the behaviour when `tzdata` is absent, which is the
-  case in 001 (no dependency brings it in). 001 has no test of this Windows behaviour: the
-  spike tests read integers, so they do not depend on `tzdata` either way. Runtime code that
-  needs zoned `datetime` values must declare `tzdata` itself (a new runtime dependency, not
-  added), not rely on a transitive one.
+- **Windows has no time zone database for Python**, not verified (output not retained). DuckDB
+  cannot return a `TIMESTAMPTZ` as a Python `datetime` with `TimeZone='UTC'` (`Install the
+  'tzdata' package`), and arro3's `to_pylist()` raised `ZoneInfoNotFoundError` on UTC
+  timestamps. The tests read integers instead. **Correction (2026-12-01):** this is the
+  behaviour when `tzdata` is absent, which is the case in 001 (no dependency brings it in). 001
+  has no test of this Windows behaviour: the spike tests read integers, so they do not depend on
+  `tzdata` either way. Runtime code that needs zoned `datetime` values must declare `tzdata`
+  itself (a new runtime dependency, not added), not rely on a transitive one.
 - `arro3-core` is a transitive dependency; a deltalake upgrade can change or drop it. `src/`
   does not import it. A publish step that reads DuckDB results through arro3 (as SQ-4 does)
   would have to declare it as a direct dependency.
