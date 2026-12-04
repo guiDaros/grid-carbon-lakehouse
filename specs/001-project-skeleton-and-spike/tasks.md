@@ -19,7 +19,7 @@
   - Moved to the gold spec: dbt reading `az://` (credentials through a dbt-duckdb plugin calling `configure_duckdb`, and a test that the key does not leak in dbt's output).
 - [x] T12: `sources/credentials.py` + `check-credentials` (respx unit tests; manual run with real keys). — FR-2, AC-4
 - [x] T13: `docs/spikes/001-findings.md` (results, versions, fallbacks). Human then updates ADR statuses. — AC-6, AC-7
-- [ ] T14: Resolve ❓ items in `docs/sources.md` (human-led, Claude assists). — AC-8
+- [x] T14: Resolve ❓ items in `docs/sources.md` (human-led, Claude assists). — AC-8
 
 **Timebox for T8–T11:** 3 working days. On failure: take the fallback, record it, move on.
 
