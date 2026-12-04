@@ -11,7 +11,7 @@
 | Endpoint | `https://api.eia.gov/v2/electricity/rto/region-data/data/` ✅ (demand/forecast/net generation/interchange by balancing authority) |
 | Other endpoints | `.../rto/fuel-type-data/data/` (generation by fuel type), `.../rto/interchange-data/data/` (BA-to-BA): both routes exist 📄 ([OpenAPI file](https://www.eia.gov/opendata/eia-api-swagger.zip), `paths`) |
 | Time format | `period` like `2026-11-20T08` (`YYYY-MM-DD"T"HH24`), with `frequency=hourly` ✅ — UTC 👁 2026-12-03: the [EIA API Dashboard](https://www.eia.gov/opendata/browser/electricity/rto/region-data) (`region-data`, "Frequency") showed "hourly (UTC)"; no copy was saved |
-| `start` / `end` | Partial: both appear inclusive ([API documentation](https://www.eia.gov/opendata/documentation.php), "APIv2 Patch Notes", v2.1.11); not confirmed for hourly data ❓ (spec 002) |
+| `start` / `end` | Partial: both appear inclusive ([API documentation](https://www.eia.gov/opendata/documentation.php), "APIv2 Patch Notes", v2.1.11). Hourly: 👁 2026-12-04, one query with `start=2025-01-01T00` and `end=2025-01-01T02` returned periods 00, 01 and 02; this is an observation from one query, not documentation ❓ (spec 002) |
 | Values | Returned as **strings** (e.g. `"23260"`) with `value-units` → must cast and validate ✅ |
 | Revisions | Values are revised after publication → reprocessing window (ADR-0005) |
 
@@ -26,8 +26,12 @@
 4. **Historical coverage:** the API starts at 2019-01-01; earlier data is only in downloadable files. 📄 ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), introduction)
 5. **License/attribution:** public domain; cite "Source: U.S. Energy Information Administration" with the publication date. 📄 ([Copyrights and Reuse](https://www.eia.gov/about/copyrights_reuse.php), "Public domain and use of EIA content")
 6. To verify: whether the API's `period` marks the **end** of the hour, as EIA-930 published data does ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Time reporting") ❓ (spec 002)
-7. To verify: whether EIA responses echo `api_key`; check with a real response before storing raw payloads in bronze ❓ (spec 002)
-8. 👁 2026-12-03: data routes (`region-data`, `retail-sales`) return HTTP 503 with a valid key; metadata routes return 200. Cause not established; email to EIA support pending.
+7. To verify: whether EIA responses echo `api_key`. 👁 2026-12-04: the 10 responses checked did not contain the key; this is limited to those 10 responses. Check each route before storing raw payloads in bronze ❓ (spec 002)
+8. 👁 2026-12-03: data routes (`region-data`, `retail-sales`) returned HTTP 503 with a valid key; metadata routes return 200. Cause not established; email to EIA support pending.
+9. 👁 2026-12-04: a `region-data` request with `frequency=daily` returned HTTP 400, stating that the only valid frequencies are `hourly` and `local-hourly`.
+10. 👁 2026-12-04: `frequency=local-hourly` on `region-data` returned HTTP 500 once, with the same filters; not retried. Not used by the pipeline.
+11. 👁 2026-12-04: `frequency=hourly` on `region-data` returns rows newest first, with no timezone field.
+12. 👁 2026-12-04: `fuel-type-data` and `interchange-data` returned HTTP 200 with `frequency=hourly`. Facets and pagination: ❓ (spec 002)
 
 ## ENTSO-E Transparency Platform (Europe)
 
