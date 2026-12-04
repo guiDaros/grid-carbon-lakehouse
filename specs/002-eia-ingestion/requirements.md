@@ -6,7 +6,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 
 **In scope**
 - Routes `region-data`, `fuel-type-data` and `interchange-data`, with `frequency=hourly`.
-- Respondents `CISO` and `ERCO` (codes to confirm against the EIA respondent facet list).
+- Respondents CISO and ERCO, confirmed in the EIA respondent facet list on 2026-12-04.
 - Bronze (raw payloads), silver (typed, merged), quarantine and watermarks.
 - Backfill of any window with `--start` / `--end`.
 
@@ -20,7 +20,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 
 | # | Topic | Decision | Basis |
 |---|---|---|---|
-| D-1 | Respondents | Subset of 2 to 3 for the first ingestion; drafted with `CISO` and `ERCO`, codes to confirm against the EIA respondent facet list | Decision, 2026-12-04 |
+| D-1 | Respondents | Two respondents, CISO and ERCO, confirmed in the EIA respondent facet list on 2026-12-04. | Codes confirmed in the respondent facet list, observed 2026-12-04. |
 | D-2 | Frequency | `hourly` only; `local-hourly` is out of scope | `local-hourly` returned HTTP 500 once, observed 2026-12-04 (`sources.md`, EIA finding 10) |
 | D-3 | Routes | `region-data`, `fuel-type-data`, `interchange-data`; `retail-sales` is out of scope | All three returned HTTP 200, observed 2026-12-04 (`docs/spikes/001-findings.md`) |
 | D-4 | Forecasts | Forecast rows (`DF`, future periods) share the table with realised rows; a flag column tells them apart | `DF` has future timestamps (`sources.md`, EIA finding 2) |
@@ -29,8 +29,8 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 | D-7 | Rate limit | Client-side throttle, well under about 9,000 requests per hour and 5 per second | EIA FAQ (`sources.md`, EIA finding 3) |
 | D-8 | Sorting | The ingestion sorts explicitly | Response is newest first, observed 2026-12-04 (`sources.md`, EIA finding 11) |
 | D-9 | Pagination | `length` up to 5,000 rows; advance `offset` until `total` is reached | EIA documentation (`sources.md`, EIA finding 1) |
-| D-10 | Watermarks | Per respondent and series type | `sources.md`, EIA finding 2 |
-| D-11 | Reprocessing | Re-pull the last 72 hours; merge on the natural key (respondent, type, period) plus a value hash | ADR-0005 |
+| D-10 | Watermarks | Per series identity of each route: (respondent, type) for region-data; (respondent, fueltype) for fuel-type-data; (fromba, toba) for interchange-data. | `sources.md`, EIA finding 2 |
+| D-11 | Reprocessing | Re-pull the last 72 hours; merge on the route's natural key: (respondent, type, period) for region-data; (respondent, fueltype, period) for fuel-type-data; (fromba, toba, period) for interchange-data; plus a value hash. | ADR-0005 |
 | D-12 | Secrets | `api_key` is never written to bronze; each route is checked before raw payloads are stored | Key not observed in 10 responses on 2026-12-04 (`sources.md`, EIA finding 7) |
 | D-13 | Tests | Fixtures recorded once with the key removed; `respx` tests, as in the credentials check | Decision, 2026-12-04 |
 | D-14 | Validation | `pydantic` v2 for the EIA response envelope and rows. Already a dependency in `pyproject.toml` (`pydantic>=2.14.4`); no new dependency. | Decision, 2026-12-04 |
@@ -39,7 +39,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 | D-17 | Reprocessing window (OQ-9) | A regular run re-pulls the last 72 hours counted back from the run time. A backfill also re-pulls the 72 hours before its own window. | 2026-12-04 |
 | D-18 | Forecast horizon (OQ-10) | A regular run requests `DF` for the 72 hours after the run time. | 2026-12-04 |
 | D-19 | Value hash (OQ-2) | The value hash is only a change detector; it is not part of the match key. | 2026-12-04 |
-| D-20 | Watermark definition (OQ-3) | `docs/design-doc.md` section 4 defines watermarks with respondent. | 2026-12-04 |
+| D-20 | Watermark definition (OQ-3) | docs/design-doc.md section 4 defines watermarks per series identity (see D-10). | 2026-12-04 |
 | D-21 | Past forecasts (OQ-6) | A `DF` row stays `DF` after its period passes; the realised value arrives in a separate `D` row for the same period. | 2026-12-04 |
 | D-22 | Silver tables (OQ-7) | One silver table per route. | 2026-12-04 |
 | D-23 | Window alignment (OQ-11) | A window that is not aligned to the hour is rejected. | 2026-12-04 |
@@ -60,7 +60,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 - FR-8: Silver shall be written with `MERGE` on the natural key. An existing row shall be updated only when its value hash changed.
 - FR-9: Forecast and realised rows shall share one table, and a flag column shall tell them apart.
 - FR-10: Each regular run shall also re-pull the last 72 hours.
-- FR-11: Watermarks shall be kept per respondent and series type. A forecast shall not advance the watermark of a realised series, and no watermark shall move backwards.
+- FR-11: Watermarks shall be kept per series identity of each route (see D-10). A forecast shall not advance the watermark of a realised series, and no watermark shall move backwards.
 
 ## 4. Non-functional requirements
 
@@ -73,6 +73,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 ## 5. Acceptance criteria
 
 - [ ] AC-1: Given the EIA respondent facet list, when the configured codes are compared with it, then every code is present (manual check).
+  Checked on 2026-12-04: CISO and ERCO are in the respondent facet list (83 codes).
 - [ ] AC-2: Given the window [00:00, 03:00) run as a backfill, when it is ingested, then the request end is hour 02, periods 00, 01 and 02 are stored, and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
 - [ ] AC-3: Given a fixture for each route, when its boundary periods are checked, then the inclusive `end` in D-5 is confirmed for that route.
 - [ ] AC-4: Given a response whose `total` exceeds one page, when it is ingested, then every row is stored once; if a page is missing, the run fails.
@@ -89,9 +90,9 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 
 Decided items are recorded in section 2 with their D number. The items below marked open: needs data block implementation. OQ-12 does not, because fixtures answer it.
 
-### OQ-1: decided in principle (D-19 applies to the key); facet names still needed. Open: needs data.
+### OQ-1: decided (D-10, D-11); facet names verified 2026-12-04
 
-Does the key (respondent, type, period) fit `fuel-type-data` and `interchange-data`? Their columns and facets are not verified, and a key that is too narrow would merge distinct rows.
+Does the key (respondent, type, period) fit `fuel-type-data` and `interchange-data`? Their facets were verified on 2026-12-04 (see D-10 and D-11), and a key that is too narrow would merge distinct rows.
 
 - Proposed: the natural key includes every facet dimension of each route. Verify the facet names from the route metadata before finalising; do not guess them. This would amend D-11.
 
@@ -105,13 +106,13 @@ Is the value hash only a change detector? FR-8 assumes so, as in ADR-0005. If it
 
 `docs/design-doc.md` defines watermarks per (source, dataset, series type), without respondent. May it be updated to match D-10?
 
-- Proposed: yes, update `docs/design-doc.md` (section 4; the file exists) so that watermarks include respondent.
+- Applied: docs/design-doc.md section 4 now uses series identity (D-20).
 
-### OQ-4: open: needs data
+### OQ-4: decided (D-1); codes confirmed 2026-12-04; no third respondent
 
 Are `CISO` and `ERCO` the correct codes, and is there a third respondent?
 
-- Found: "California Independent System Operator (CISO)" and "Electric Reliability Council of Texas, Inc. (ERCO)" ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Data notes", read 2026-12-04). They are not yet checked against the API respondent facet list (AC-1).
+- Found: "California Independent System Operator (CISO)" and "Electric Reliability Council of Texas, Inc. (ERCO)" ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Data notes", read 2026-12-04). Checked against the respondent facet list on 2026-12-04: 83 codes, both present.
 
 ### OQ-5: decided (D-16)
 
@@ -179,6 +180,4 @@ If a route does echo `api_key`, should its payload be redacted or rejected?
 
 ### Blocks implementation
 
-- OQ-1: facet names from the route metadata.
-- OQ-4: respondent codes checked against the API facet list (AC-1).
 - OQ-8: whether the API period is hour-ending.
