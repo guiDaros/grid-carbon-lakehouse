@@ -29,7 +29,7 @@ Root = `GRIDCARBON_STORAGE_URI` (local path or `az://<container>/<prefix>`). Tab
 ├── quarantine/<source>/<dataset>/    # records that failed validation
 └── ops/
       ├── pipeline_runs/
-      ├── watermarks/                 # one row per (source, dataset, series_type)
+      ├── watermarks/                 # one row per (source, dataset, series identity)
       └── dq_results/
 ```
 
@@ -38,7 +38,7 @@ Naming: `snake_case`; `<source>` ∈ {`eia`, `entsoe`, `openmeteo`}. Partitionin
 ## 5. Time semantics
 - All stored timestamps are UTC, timezone-aware.
 - Windows are half-open `[start, end)`. Each source adapter converts to the source's own convention (e.g. inclusive/exclusive end) — documented in `docs/sources.md`.
-- Watermarks and freshness are tracked **per series type** (EIA forecasts carry future timestamps).
+- Watermarks and freshness are tracked **per series identity (see requirements D-10)** (EIA forecasts carry future timestamps).
 
 ## 6. Open items
 - Spike results (spec 001) may amend storage access (ADR-0009/0011).
