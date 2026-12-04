@@ -55,11 +55,11 @@ Before building any pipeline we need (a) a repository skeleton that enforces qua
 - [ ] AC-1: On a clean clone, `uv sync && uv run pytest` passes without Docker.
 - [ ] AC-2: With `docker compose up -d azurite`, `uv run pytest -m integration` passes and covers SQ-1…SQ-6 (or documents the fallback taken).
 - [ ] AC-3: CI is green on `main`: ruff, mypy --strict, unit, integration (Azurite service container), gitleaks.
-- [ ] AC-4: `gridcarbon check-credentials` returns OK for EIA and ENTSO-E with real keys in `.env` (manual).
+- [x] AC-4: `gridcarbon check-credentials` returns OK for EIA and ENTSO-E with real keys in `.env` (manual).
 - [ ] AC-5: Tests prove: settings fail fast per variable (FR-3); window parser rejects naive/inverted windows (FR-6); local relative path → absolute `file:///` (FR-5); secrets never appear in logs (NFR-2).
-- [ ] AC-6: `docs/spikes/001-findings.md` records each SQ result, versions used, and fallbacks taken.
-- [ ] AC-7: **Human** updates ADR-0001/0009/0010/0011 status based on the findings.
-- [ ] AC-8: `docs/sources.md` resolves the ❓ items for EIA (UTC under `frequency=hourly`, inclusive/exclusive `start`/`end`, rate limits) and ENTSO-E (rate limits, error document).
+- [x] AC-6: `docs/spikes/001-findings.md` records each SQ result, versions used, and fallbacks taken.
+- [x] AC-7: **Human** updates ADR-0001/0009/0010/0011 status based on the findings.
+- [x] AC-8: `docs/sources.md` resolves the ❓ items for EIA (UTC under `frequency=hourly`, inclusive/exclusive `start`/`end`, rate limits) and ENTSO-E (rate limits, error document).
 
 ## Open questions
 - SQ-3 behaviour on real ADLS may differ from Azurite → re-check once in week 6 (smoke test).

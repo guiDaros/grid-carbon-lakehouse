@@ -1,6 +1,6 @@
 # ADR-0009: delta-rs is the single Delta writer; dbt-duckdb computes, a CLI step publishes gold
 
-- **Status:** Proposed — confirm in week-1 spike
+- **Status:** Accepted — spike 001 SQ-3 on Azurite: concurrent MERGEs conflict; ADLS not yet tested; dbt/gold write path not tested (deferred to the gold spec)
 - **Date:** 2026-11-16
 
 ## Context
