@@ -1,6 +1,6 @@
 # ADR-0001: Delta Lake (via delta-rs) as the table format
 
-- **Status:** Proposed — confirm in week-1 spike
+- **Status:** Accepted — confirmed by spike 001 (SQ-1, SQ-2, SQ-4, SQ-6); see docs/spikes/001-findings.md
 - **Date:** 2026-11-16
 
 ## Context
