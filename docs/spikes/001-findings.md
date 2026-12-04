@@ -87,8 +87,9 @@ The EIA, ENTSO-E and `gh pr checks 7` results are as reported by the human: not 
 repository, which does not hold their output.
 
 **T13 is ticked.** The claims that blocked it are marked "not verified (output not retained)"
-and listed above under Open. AC-4 is met (see the EIA entry under Open), and the ADR statuses (AC-7)
-are for the human to update.
+and listed above under Open. AC-4 is met (see the EIA entry under Open).
+ADR-0001 and ADR-0009 are accepted on the basis of this spike (see docs/adr/); ADR-0010 and ADR-0011
+were already Accepted and were not changed.
 
 ## Versions
 
