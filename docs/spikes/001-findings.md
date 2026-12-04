@@ -41,8 +41,15 @@ What this spike does not prove:
 - **Redaction of delta-rs errors: NOT VERIFIED.** No delta-rs error that carried a credential
   was produced, so the redactor was not exercised on one.
 - **The dbt criterion of SQ-4.** Not verified; deferred to the gold spec.
-- **EIA data endpoints: open, AC-4 is pending.** They return HTTP 503; the cause is not
-  established.
+- **EIA data endpoints: AC-4 is met by the run below.** No cause is established for the HTTP 503 on
+  2026-12-03.
+  - **Successful run** (observation; no raw output is retained beyond this note): `date -u`
+    2026-12-04 12:13:21 UTC; `gridcarbon check-credentials` exit 0; EIA OK at
+    2026-12-04T12:13:23.649791Z; ENTSO-E OK at 2026-12-04T12:13:35.884322Z; both with `run_id`
+    `98fc671fa56d480fb5f9f3a01a7287ef`.
+  - `region-data`, `fuel-type-data` and `interchange-data` returned HTTP 200 at about 12:12 UTC on
+    2026-12-04 (observation). `retail-sales` was not re-run on 2026-12-04; its 2026-12-03 503 entry
+    stands as history, as do the other entries below.
   - **Key complete** (40 characters, as reported by the human), all on 2026-12-03:
     - `check-credentials`, reported at 2026-12-03T13:04:20Z: EIA 503, ENTSO-E OK.
     - `curl` on `region-data` data: 503 (time not recorded).
@@ -80,8 +87,8 @@ The EIA, ENTSO-E and `gh pr checks 7` results are as reported by the human: not 
 repository, which does not hold their output.
 
 **T13 is ticked.** The claims that blocked it are marked "not verified (output not retained)"
-and listed above under Open. AC-4 is still open, and the ADR statuses (AC-7) are for the human
-to update.
+and listed above under Open. AC-4 is met (see the EIA entry under Open), and the ADR statuses (AC-7)
+are for the human to update.
 
 ## Versions
 
