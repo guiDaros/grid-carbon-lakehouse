@@ -47,6 +47,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 | D-25 | Throttle and retry limits (OQ-14) | 1 request per second, 5 attempts, maximum backoff 60 seconds. | 2026-12-04 |
 | D-26 | Retryable errors (OQ-15) | Retry timeouts and connection errors as well; do not retry 4xx codes other than 429. | 2026-12-04 |
 | D-27 | Echoed key (OQ-16) | A route that echoes the key fails the run; nothing is written. | 2026-12-04 |
+| D-28 | Period convention (OQ-8) | The API period marks the end of the hour, as in the EIA-930 published files. | docs/spikes/002-period-convention.md, test on 2026-12-04 (8 of 8 hours matched). |
 
 ## 3. Functional requirements
 
@@ -88,7 +89,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 
 ## 6. Open questions
 
-Decided items are recorded in section 2 with their D number. The items below marked open: needs data block implementation. OQ-12 does not, because fixtures answer it.
+Decided items are recorded in section 2 with their D number. OQ-12 stays open; fixtures answer it during implementation.
 
 ### OQ-1: decided (D-10, D-11); facet names verified 2026-12-04
 
@@ -130,7 +131,7 @@ Does "same table" mean one silver table per route, or one for all three?
 
 - Proposed: one silver table per route.
 
-### OQ-8: open: needs data
+### OQ-8: decided (D-28)
 
 Does `period` mark the start or the end of the hour? (`sources.md`, EIA finding 6)
 
@@ -180,4 +181,4 @@ If a route does echo `api_key`, should its payload be redacted or rejected?
 
 ### Blocks implementation
 
-- OQ-8: whether the API period is hour-ending.
+None. All blocking questions are decided.
