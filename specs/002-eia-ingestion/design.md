@@ -1,0 +1,442 @@
+# 002 — EIA ingestion: Design
+
+## Overview
+
+`gridcarbon ingest eia` plans a window, splits it into chunks of at most 7 days, and for each
+chunk fetches every page, checks it, then writes bronze, quarantine, silver and watermarks, in
+that order (requirements D-29 to D-31). All Delta writes go through delta-rs (ADR-0009), all
+paths through `storage.table_uri` (`src/gridcarbon/storage.py`, lines 71–92). `D-n`, `FR-n` and
+`AC-n` below refer to `requirements.md` of this spec.
+
+Terms: a **window** is `[start, end)` in physical hours, each hour named by its start. A
+**label** is the raw EIA `period`, which names the end of the hour (D-28):
+`period_start_utc = label - 1h`. A **stream** is one kind of request: `region-data` realised
+(`D`, `NG`), `region-data` forecast (`DF`), `fuel-type-data`, `interchange-data`. All but the forecast
+stream are **realised** streams.
+
+What is **not verified** about EIA (everything else cites a source):
+
+| Item | State |
+|---|---|
+| `start` inclusive | Not verified on any route. One query returned the `start` period (`docs/sources.md`, "`start` / `end`"), but D-5 keeps it unverified until the AC-3 fixtures. |
+| `end` inclusive | Observed once (`docs/sources.md`, "`start` / `end`"); route of that query not recorded. |
+| Hour-ending label | Tested for `region-data`, CISO, `D`, 8 hours (`docs/spikes/002-period-convention.md`, lines 42–54). Other types and routes: not verified. |
+| Facet names `fueltype`, `fromba`, `toba` | Recorded as checked in requirements OQ-1; `docs/sources.md` finding 12 still says to verify. `respondent` and `type` appear in `src/gridcarbon/sources/credentials.py`, lines 39–40. |
+| Respondent codes usable as `fromba` values | Not verified. |
+| `fromba` is the reporting BA; positive value = export | Not verified. |
+| Envelope fields `response.total`, `response.data` | `total` is in `docs/sources.md` finding 1. The name `data` and the JSON type of `total`: not verified. |
+| Row fields | `period` and `value` as strings and `value-units`: `docs/sources.md`, "Time format" and "Values". For `fuel-type-data` and `interchange-data`: not verified. |
+| Sort parameter syntax; `facets[fueltype][]`, `facets[fromba][]` syntax | Not verified. |
+| Pagination on `fuel-type-data`, `interchange-data` | Not verified (OQ-12). |
+| `Retry-After` sent by EIA, and its format | Not verified. |
+
+## Components & files
+
+| Path | Responsibility |
+|---|---|
+| `src/gridcarbon/sources/eia/config.py` | Typed `Final` constants (below). Not environment settings. |
+| `src/gridcarbon/sources/eia/planner.py` | Pure window planner and watermark-advance rule: no I/O, `now` and watermarks passed in. |
+| `src/gridcarbon/sources/eia/requests.py` | Pure: request parameters per stream and chunk, without the key. Shared by client and recorder. |
+| `src/gridcarbon/sources/eia/client.py` | HTTP: throttle, retry, pagination, status and echo checks. |
+| `src/gridcarbon/sources/eia/models.py` | Pydantic v2 envelope and one row model per route. |
+| `src/gridcarbon/sources/eia/parser.py` | Pure: bronze payload bytes → valid rows, quarantine records. |
+| `src/gridcarbon/sources/eia/tables.py` | Delta and Arrow schemas, value and record hashes. |
+| `src/gridcarbon/sources/eia/writers.py` | Bronze append, quarantine insert-only `MERGE`, silver `MERGE`. |
+| `src/gridcarbon/sources/eia/ingest.py` | Orchestrates one run: plan, chunks, write order, counts. |
+| `src/gridcarbon/echo.py` | `contains_secret(content: bytes, secret: SecretStr) -> bool`, shared by client and recorder. |
+| `src/gridcarbon/delta_io.py` | Create-if-missing, append, `MERGE`, commit-conflict retry, reads. |
+| `src/gridcarbon/ops.py` | `watermarks` and `pipeline_runs` schemas and writers. |
+| `src/gridcarbon/storage.py` | Change: `create_table` gains an optional `partition_by`; today it has none (lines 184–197). Paths and protocol pinning are unchanged. |
+| `src/gridcarbon/cli.py` | `ingest eia` command; `run_id` and settings in `ctx.obj`. |
+| `pyproject.toml`, `uv.lock` | `tenacity`, `arro3-core>=0.9.1` (D-34). |
+| `tests/tools/record_eia_fixtures.py` | Fixture recorder (D-35). Under `tests/` so that `mypy` covers it (`pyproject.toml`, line 64); not collected by pytest. |
+| `tests/fixtures/eia/` | Recorded bodies and request parameters. |
+| `.pre-commit-config.yaml` | Change: exclude `tests/fixtures/eia/` from `trailing-whitespace` and `end-of-file-fixer` **only** (lines 11–12), which would alter recorded bytes. `gitleaks` (lines 43–46) still runs on fixture files, as does every other hook that applies to them. |
+| `.gitattributes` | New: `tests/fixtures/eia/** -text`, so that git does not convert line endings in recorded bytes. |
+
+**Constants** (`sources/eia/config.py`)
+
+| Constant | Value | Source |
+|---|---|---|
+| Respondents | `CISO`, `ERCO` | D-1 |
+| Routes and facets | `region-data` (`respondent`, `type`), `fuel-type-data` (`respondent`, `fueltype`), `interchange-data` (`fromba`, `toba`) | D-3, D-10 |
+| Realised / forecast types | `D`, `NG` / `DF` | D-16 |
+| Page length | 5000 | D-9 |
+| Minimum interval between request starts | 1 s | D-25 |
+| Attempts; backoff | 5; 1 to 60 s with jitter; `Retry-After` cap 60 s | D-6 |
+| Request timeout | 30 s (design choice; same value as `credentials.py`, line 29) | — |
+| Reprocessing window; forecast horizon | 72 h; 72 h | D-17, D-18 |
+| Chunk; maximum gap | 7 days; 7 days | D-31, D-29 |
+| Ops commit-conflict attempts | 5 (design choice) | — |
+
+**Window planner**
+
+`plan(requested: TimeWindow | None, now: datetime, watermarks) -> Plan`, where `Plan` holds the
+mode, requested window (or `None`), effective window and the chunks of each stream.
+
+- Backfill: `--start` / `--end` parsed by `windows.parse_window` (`windows.py`, lines 66–72).
+  An `end` later than `floor_hour(now)` is rejected before any request, with an error naming
+  `--end` and the latest accepted value (D-39); an equal `end` is accepted.
+  Bounds with minutes, seconds or microseconds are rejected (D-23). The check lives in the
+  planner; the docstring of `windows.py` (lines 6–8) says adapters "align", which is now wrong
+  for EIA. Effective window: `[start - 72h, end)`.
+- Regular (D-29, D-37, D-38): `end = floor_hour(now)`. The input is `covered_through` per
+  (route, respondent). If any configured pair has none, fail ("run a backfill").
+  `base = min(covered_through)`. If `end - (base + 1h) > 7 days`, fail; exactly 7 days is
+  allowed. `start = min(base + 1h, end - 72h)`.
+- Coverage advance (D-38), pure:
+  `advance(chunk_start, chunk_end, current) -> new value, unchanged or disjoint`. With
+  `candidate = chunk_end - 1h`: if there is no `current`, take `candidate`; if
+  `chunk_start > current + 1h`, keep `current` and report disjoint; otherwise take
+  `max(current, candidate)`. Bounds are the chunk's, in physical hours. No data values are
+  involved. A backfill never has a
+  future bound (D-39).
+- Realised streams cover the effective window. The forecast stream covers
+  `[effective start, end + 72h)` in a regular run and the effective window in a backfill.
+- Chunks are contiguous half-open slices of at most 168 hours, oldest first.
+- Request labels of a chunk `[a, b)`: `start = a + 1h`, `end = b`, formatted `YYYY-MM-DDTHH`.
+  Adjacent chunks share no label if both bounds are inclusive.
+
+**HTTP client**
+
+- One `httpx.Client`; `frequency=hourly`, `data[0]=value`, facets, sort by `period` ascending then
+  the facet columns (D-24), `offset`, `length`. `api_key` is added only at send time, so the
+  parameter object that is stored or logged never holds it.
+- Throttle: waits until 1 s after the previous request start. It runs inside the retried
+  function, so retries are throttled too (NFR-1). Clock and sleep are injected. Per process.
+- Retry (`tenacity`): statuses 429, 500, 502, 503, 504, `httpx.TimeoutException` and
+  `httpx.NetworkError`; nothing else. A numeric `Retry-After` replaces the computed wait, capped
+  at 60 s; any other form is ignored.
+- Errors follow `credentials.py` (module docstring, lines 1–10; `check_source`, lines 166–189):
+  no `raise_for_status()`, no httpx exception text, no response body. `EiaError` holds fixed
+  text, route, status code and exception class name, and is raised `from None`.
+  `credentials.status_failure` (lines 151–163) supplies the status reason.
+- Echo check on the bytes of **every** response, whatever its status, before anything else
+  (D-12). Needles: the key raw; percent-encoded; and, in the standard and URL-safe
+  alphabets, three base64 alignments: encode the key prefixed with `n` = 0, 1 or 2 filler
+  bytes and keep only the characters fully determined by the key (from `ceil(8n/6)` up to
+  `floor(8(n+len)/6)`). This finds the key inside a longer encoded text. Not covered: base64
+  broken by line breaks, and other encodings. A hit raises `KeyEchoError`, with no body in
+  the message.
+- Body: decoded as strict UTF-8, parsed as JSON, validated as an envelope.
+- Pagination: `offset` advances by the rows received until `total` is reached. The chunk fails if
+  `total` differs between pages, a page is empty before `total`, or the collected count differs
+  from `total` (more or fewer). `total = 0` is a valid empty chunk.
+
+**delta_io**
+
+- `create_if_missing(uri, schema, settings, partition_by=None) -> DeltaTable`: if
+  `DeltaTable.is_deltatable` is false, call `storage.create_table`; otherwise open, and fail
+  unless the protocol is exactly reader 1 / writer 2 without features (`storage.py`, lines 60–68;
+  findings lines 572–573) and the schema and partition columns equal the expected ones.
+- `append` and `merge`: before writing, compare the source Arrow schema with the table schema and
+  fail on any difference, because delta-rs casts silently (findings lines 297–315).
+- `merge(...)`: match predicate on the key; an optional update clause with a change predicate;
+  insert when not matched. Every `IS DISTINCT FROM` is in its own parentheses (findings lines
+  317–330). Change predicates cover business columns only, never run metadata (findings lines
+  360–362).
+- `retry_on_conflict(fn)`: on `CommitFailedError`, reopen the table and redo the whole `MERGE`
+  (findings lines 266–273).
+- Reads: ingestion may read **ops** tables with delta-rs (ADR-0009 is about a single writer).
+  It uses `QueryBuilder` with timestamps cast to `Int64`, the pattern of
+  `tests/integration/spike_support.py`, lines 119–131. This read path is **not verified** for
+  production use until T3b tests it. No timestamp is ever converted by `to_pylist()`: it
+  needs `tzdata` on Windows (findings lines 559–568).
+- Storage options come from `storage.delta_storage_options` (`storage.py`, lines 95–116).
+- Not covered by an existing test (not verified): `is_deltatable`, partitioned tables,
+  insert-only `MERGE`, and `when_matched_update` with an expression such as
+  `target.revision_count + 1`.
+
+**Logging, CLI and run id**
+
+- `cli.py` today stores only `Settings` in `ctx.obj` and does not keep the `run_id`
+  (lines 32–49). Change: `ctx.obj = AppState(settings, run_id)`; `_settings` reads
+  `state.settings`.
+- The command opens `logging.run_context(run_id=..., source="eia", window_start, window_end)`
+  (`logging.py`, lines 193–215) with the effective window once planned; a backfill also binds
+  `requested_start` and `requested_end`.
+- `ingest eia [--start] [--end]`: both or neither. It uses `require_storage_uri()` and
+  `require_eia_api_key()` (`config.py`, lines 111–117). Exit code 0 on success, 1 otherwise.
+- The command catches every exception, as `credentials.py` lines 181–185 does, so that no Typer
+  traceback bypasses redaction. It logs fixed text and class names, without `exc_info`.
+
+## Data contracts
+
+### Pydantic input
+
+- Envelope: `response` object with `total` (non-negative integer, numeric string accepted) and
+  `data` (list of objects); no top-level `error`. Unknown fields are ignored.
+- Rows: `period` (`YYYY-MM-DDTHH`), the route's facet fields (non-empty strings), `value`
+  (numeric string or null; non-finite rejected), `value-units` (string or null).
+  `region-data` also requires `type` in `D`, `NG`, `DF`; the route's configured respondent (or
+  `fromba`) must be one of those requested.
+- A missing `value` key is invalid; an explicit null is valid (D-30).
+
+### Common
+
+`ts` below means Arrow `timestamp[us, tz=UTC]` (Delta `timestamp`); `string` is Arrow `utf8`.
+`NN` = not null.
+
+Datasets: bronze `<route>_pages`; silver `region_hourly`, `fuel_type_hourly`,
+`interchange_hourly`; quarantine `<route>`; `<route>` in snake_case (`region_data`,
+`fuel_type_data`, `interchange_data`), as `table_uri` requires (`storage.py`, lines 49–50,
+88–89). `docs/design-doc.md` line 25 still shows `silver/eia/demand_hourly/` as an example.
+
+### `bronze/eia/<route>_pages` — one row per page, append-only
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `source` | string | NN | `eia` (ADR-0005, line 10) |
+| `run_id` | string | NN | |
+| `route` | string | NN | |
+| `params` | string | NN | JSON list of `[name, value]` pairs, sorted, without `api_key`. Pairs, because names repeat. |
+| `page_offset` | int64 | NN | |
+| `http_status` | int32 | NN | Only successful (200) pages are stored |
+| `payload` | string | NN | Response body decoded as strict UTF-8; encoding it again gives the same bytes. "As received" means after HTTP content decoding. |
+| `payload_hash` | string | NN | SHA-256 hex of the body bytes |
+| `requested_start`, `requested_end` | ts | null | Null in a regular run |
+| `effective_start`, `effective_end` | ts | NN | Of the run; the chunk is in `params` |
+| `ingested_at` | ts | NN | |
+| `ingestion_date` | date32 | NN | Partition column: UTC date of `ingested_at` |
+
+`requested_*` and `effective_*` are ADR-0005's `request_window`. Date partitioning under protocol
+1/2 is not verified.
+
+### Silver — one table per route (D-22), unpartitioned
+
+| `region_hourly` | `fuel_type_hourly` | `interchange_hourly` | Type | Null |
+|---|---|---|---|---|
+| `respondent` (key) | `respondent` (key) | `fromba` (key) | string | NN |
+| `type` (key) | `fueltype` (key) | `toba` (key) | string | NN |
+| `period_start_utc` (key) | `period_start_utc` (key) | `period_start_utc` (key) | ts | NN |
+| `value` | `value` | `value` | float64 | null |
+| `units` | `units` | `units` | string | null |
+| `is_forecast` | — | — | boolean | NN |
+| `value_hash` | `value_hash` | `value_hash` | string | NN |
+| `first_seen_at` | `first_seen_at` | `first_seen_at` | ts | NN |
+| `last_updated_at` | `last_updated_at` | `last_updated_at` | ts | NN |
+| `revision_count` | `revision_count` | `revision_count` | int32 | NN |
+| `last_run_id` | `last_run_id` | `last_run_id` | string | NN |
+
+- `is_forecast = (type == "DF")` (D-4, D-21).
+- `value_hash`: SHA-256 of the compact JSON array `[value, units]`, with `value` as the shortest
+  round-trip float form or `null`, and `-0.0` written as `0.0`. `is_forecast` follows from the
+  key, so it is left out.
+- Descriptive name fields are not stored; they stay in bronze.
+- `revision_count` is 0 on insert.
+
+### `quarantine/eia/<route>` — insert-only `MERGE` on (`route`, `record_hash`)
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `route` | string | NN | key |
+| `record_hash` | string | NN | key; SHA-256 of the canonical record JSON (sorted keys) |
+| `record` | string | NN | The record as canonical JSON; exact bytes are in bronze |
+| `reason` | string | NN | `invalid_record` or `conflicting_duplicate` |
+| `detail` | string | null | Failing field names and error types, never input values |
+| `run_id` | string | NN | First run that saw it |
+| `payload_hash` | string | NN | Bronze page |
+| `page_offset` | int64 | NN | |
+| `quarantined_at` | ts | NN | |
+
+### `ops/watermarks` — `MERGE` on (`source`, `route`, `respondent`)
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `source` | string | NN | key; `eia` |
+| `route` | string | NN | key |
+| `respondent` | string | NN | key; the `fromba` value for `interchange-data` |
+| `covered_through` | ts | NN | Start of the last hour fetched and merged |
+| `updated_at` | ts | NN | |
+| `run_id` | string | NN | |
+
+One row per realised stream and respondent; the forecast stream writes none (D-38). A
+watermark records coverage, not values. After a chunk's silver `MERGE` succeeds (or is
+skipped because the chunk has no rows), the advance rule runs for every configured
+respondent of the route. It is evaluated in Python against the rows read from the same table
+handle that runs the `MERGE`, inside `retry_on_conflict`, so a concurrent commit forces a
+reread and a new evaluation. The `MERGE` also updates only when
+`(source.covered_through > target.covered_through)`. A disjoint chunk logs a warning with
+`route`, `respondent`, `covered_through` and the chunk start.
+
+`docs/design-doc.md` lines 32 and 41 still describe watermarks per series identity (T11).
+
+### `ops/pipeline_runs` — `MERGE` on `run_id`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `run_id` | string | NN | key |
+| `source`, `command` | string | NN | `eia`, `ingest eia` |
+| `mode` | string | NN | `regular` or `backfill` |
+| `status` | string | NN | `running`, `succeeded`, `failed` |
+| `requested_start`, `requested_end` | ts | null | |
+| `effective_start`, `effective_end` | ts | null | Null if planning failed |
+| `started_at` | ts | NN | |
+| `finished_at` | ts | null | |
+| `route_counts` | string | NN | JSON per stream: chunks, pages, rows fetched, inserted, updated, quarantined |
+| `error_summary` | string | null | Fixed text, route, chunk, status code, class name. No URL, body or exception message. |
+
+## Flow
+
+```text
+CLI: run_id, settings
+ └─ read watermarks → plan ──fail──> pipeline_runs: failed; exit 1 (no request made)
+     └─ pipeline_runs: running
+         └─ for each stream, for each chunk (oldest first):
+             1. fetch all pages        (throttle, retry, echo check, envelope, count)
+             2. parse the page bytes   (valid rows, quarantine, collapse duplicates)
+             3. append bronze          (one commit, all pages of the chunk)
+             4. MERGE quarantine       (insert-only; skipped if empty)
+             5. MERGE silver           (skipped if empty)
+             6. MERGE watermarks       (realised streams only; contiguity, retry-with-reread)
+         └─ pipeline_runs: succeeded | failed
+```
+
+Streams run in this order: `region-data` realised, `region-data` forecast, `fuel-type-data`,
+`interchange-data`. The first failure stops the whole run, so a later chunk can never advance a
+watermark past a failed one. Chunks are "(route, chunk)" of D-31; the two `region-data` streams
+are separate units because the forecast window differs.
+
+**Parsing and duplicates.** Rows of all pages of a chunk are grouped by natural key. Copies with
+the same `value_hash` collapse into one. If a key has different hashes, all its distinct records
+go to quarantine and none is merged. A conflicting key can therefore stay absent or old in
+silver while the coverage watermark moves past it; the quarantine row is the trace.
+
+**Regular run:** window per D-29; realised streams over `[start, end)`, then the separate `DF`
+request up to `end + 72h`. **Backfill:** all four streams over `[start - 72h, end)`; `DF` goes no
+further and writes no watermark. The planner applies no watermark or gap rule to a backfill;
+watermarks move only forward and only under D-38. A disjoint backfill writes bronze, silver and quarantine and
+leaves the watermark as it is.
+
+**What a failure leaves behind**
+
+| Failure point | Left behind | Recovery |
+|---|---|---|
+| Settings, arguments | Nothing (log line only) | Fix and rerun |
+| Planning (no watermark, gap, future `--end`) | `pipeline_runs` failed | Backfill |
+| Fetch: retries exhausted, other status, bad envelope, count mismatch | Nothing from this chunk; earlier chunks committed | Rerun |
+| Key echo | Same; run aborts | Investigate before rerunning |
+| After bronze, before silver | Bronze pages (and maybe quarantine rows) | Rerun appends bronze again |
+| After silver, before watermarks | Silver updated, watermark behind | Rerun; silver unchanged, coverage advances |
+| Watermark conflicts exhausted | As above | Rerun |
+| Final `pipeline_runs` write, or process killed | Row stays `running` | Known limitation |
+
+## Idempotency & reprocessing
+
+- **Silver:** `MERGE` on the natural key; update only when
+  `(target.value_hash IS DISTINCT FROM source.value_hash)`. The hash covers every non-key
+  business column and tells NULL from a number, so it is the NULL-safe change predicate. An
+  unchanged rerun updates nothing, so `first_seen_at`, `last_updated_at`, `revision_count` and
+  `last_run_id` keep their values. For delta-rs, an unchanged rerun adds no commit
+  (`tests/integration/test_spike_sq5.py`; findings lines 346–358). An update sets `value`,
+  `units`, `value_hash`, `last_updated_at`, `revision_count + 1` and `last_run_id`.
+- "Identical" means: rerunning a window with the same responses on the same tables changes
+  nothing. Two different lakes would differ in timestamps and run ids.
+- **Bronze** appends on every run, including retries of a failed run: duplicates there are
+  expected (ADR-0005, line 10). A bronze append is not repeated inside a run.
+- **Quarantine:** insert-only on (`route`, `record_hash`), so reruns add nothing.
+- **Watermarks:** only move forward, and only over contiguous coverage (D-38). Rerunning a
+  chunk gives the same candidate, so nothing changes, `updated_at` included.
+- **Rebuild:** the parser takes payload bytes, so a future rebuild command can replay bronze in
+  `ingested_at` order (D-33). No such command now.
+
+**Known limitations**
+
+- A row deleted upstream stays in silver (D-33).
+- The throttle is per process; concurrent runs are not supported (D-7).
+- The `interchange-data` period and sign conventions are not verified (D-10, D-36).
+- Ingestion does not detect series or respondents that stop publishing: coverage advances
+  without values. This is per-series freshness over silver, required in the orchestration
+  spec (D-38). A filter that wrongly matches nothing (for example an unverified `fromba`
+  value) would look the same. Two checks mitigate misconfiguration: the recorder fails on a
+  (route, respondent) with zero rows, and the real run after T10b confirms rows in each
+  silver table. Runtime outages are covered by per-series freshness (orchestration spec).
+- Data published more than 72 hours late is missed by regular runs, as ADR-0005 accepts
+  (line 25); a backfill recovers it.
+- Pages are fetched one by one; data revised during pagination without changing `total` can go
+  unnoticed until the next reprocessing.
+
+## Trade-offs
+
+| Option | Pros | Cons | Decision |
+|---|---|---|---|
+| Silver `period_start_utc` vs raw label | Matches the `[start, end)` window and ADR-0005's key example (line 12) | Differs from what EIA shows; rests on a convention tested on one series | `period_start_utc`; bronze keeps the label (D-28) |
+| One silver table per route vs one for all | Real column names and keys per route | Three schemas and merges | One per route (D-22) |
+| Whole chunk then write vs streaming pages | Nothing partial or key-bearing is written; count checked first | A chunk is held in memory and refetched whole on failure | Chunk then write (D-31) |
+| `arro3-core` vs `pyarrow` | Already installed by `deltalake` and used by the spike tests (findings, "Versions"); small | Smaller API; timestamps are built from integers (`spike_support.py`, lines 59–69) | `arro3-core` as a direct dependency (D-34) |
+| Config in code vs env vars | Typed, reviewed, no new settings | A change needs a code change; departs from "configurable per source" (ADR-0005, line 11) read as runtime config | Code constants |
+| Minimal `pipeline_runs` now vs later | Auditable runs from the first ingestion (ADR-0010) | One more table and two commits per run | Now (D-33) |
+| `value` float64 vs decimal | No silent decimal rounding (findings lines 301–304); exact for integers up to 2^53 | Binary fractions; EIA's precision is not verified | float64; the gold spec may choose decimal |
+| `value_hash` predicate vs one comparison per column | One rule for all routes; NULL-safe | A change of the canonical form would count as a revision of every row | Hash (D-19) |
+| Stop at the first failed chunk vs continue other routes | No hole behind a watermark; simple | One bad route delays the others | Stop |
+| Coverage watermark vs value watermark | No lock on a null last hour or a real outage; fewer moving parts (no per-series or forecast rows) | Ingestion no longer fails on a silent respondent; data published more than 72 h late is missed by regular runs, as ADR-0005 accepts (line 25); a backfill recovers | Coverage (D-38) |
+| Contiguous advance vs plain maximum | A disjoint backfill cannot hide a hole | Extra rule and a read before each write | Contiguous (D-38) |
+| Reject a future backfill `--end` vs clamp or accept | `covered_through` derives from chunk bounds: a future end would mark hours that have not happened as covered and, since the watermark never regresses, hide later gaps | The user must give an `--end` up to the current hour; unpublished recent hours rely on the 72 h re-pull of every regular run | Reject (D-39); `DF` beyond `end` never touches watermarks |
+| Read ops tables with delta-rs vs DuckDB | No DuckDB setup or secret in ingestion; ADR-0009 restricts writers | `CLAUDE.md` wording must change (T11); the `QueryBuilder` read path is not verified until T3b tests it | delta-rs, ops tables only |
+
+## Testing strategy
+
+Unit tests use `respx` (router pattern of `tests/unit/test_credentials.py`, lines 55–59), fake
+keys, injected clock and sleep, and local Delta tables under `tmp_path`. Until fixtures are
+recorded, hand-written bodies stand in; they prove our code, not EIA behaviour. Integration tests
+use the `integration` marker and the fixtures of `tests/integration/conftest.py`. CI calls no EIA
+endpoint (NFR-5).
+
+| AC | Type | What proves it |
+|---|---|---|
+| AC-1 | Manual | Facet list check, recorded in requirements |
+| AC-2 | Unit | Request labels 01 and 03, silver 00–02, second run over the 72 h unchanged |
+| AC-3 | Unit on recorded fixtures | Per route, rows include both requested labels and none outside |
+| AC-4 | Unit | Multi-page responses; each row once; missing or extra rows fail |
+| AC-5 | Unit + integration | Same window twice; silver rows equal, no new commit |
+| AC-6 | Unit | Revised value: one row, new value |
+| AC-7 | Unit | `is_forecast`; the `DF` request writes and changes no watermark |
+| AC-8 | Unit | Each retryable status and error, 400, 5 attempts, `Retry-After` cap |
+| AC-9 | Unit | Request start times from the fake clock, retries included |
+| AC-10 | Unit | Fake key absent from tables, logs, output and exception text |
+| AC-11 | Manual | Recorder run; result written to `docs/sources.md` |
+| AC-12 | Unit | Invalid record quarantined, valid ones merged |
+| AC-13, AC-14 | Unit | Pure planner cases on `covered_through`: minimum over pairs, missing pair, 7-day boundary; AC-14 also asserts no request and no data tables written |
+| AC-15, AC-16 | Unit | Parameters of the mocked requests |
+| AC-17 | Unit | Raw, URL-encoded and base64 at three alignments inside longer text; chunk 1 committed, chunk 2 echoing |
+| AC-18 | Unit | Nulls, exact and conflicting duplicates, rerun |
+| AC-19 | Unit | Bad envelope; failure on page 2 |
+| AC-20 | Unit | Metadata after insert, rerun, revision |
+| AC-21 | Unit + integration | Older chunk ignored; two writers on Azurite, as `test_spike_sq3.py` |
+| AC-22 | Unit | `pipeline_runs` rows for success and failure |
+| AC-23 | Unit | Reads every `*.py` under `src/`; fails on `ZoneInfo(` |
+| AC-24 | Unit | Recorder with a fake key in each encoding writes no file |
+| AC-25 | Unit on recorded fixtures | `NG` at L equals the sum of all fuel types at L, per respondent |
+| AC-26 | Unit | Pure rule; disjoint, contiguous, first and multi-chunk backfills, all-null response, failed silver `MERGE`; warning content |
+| AC-27 | Unit | Pure planner with a fixed `now`: later `end` rejected, equal `end` accepted |
+
+Also: integration test of `delta_io` on Azurite (create-if-missing, partitioned append,
+insert-only and update `MERGE`, protocol 1/2) and a full run twice over `az://`.
+
+**Recorder (D-35).** The human runs it with `EIA_API_KEY`. Per request it writes the body bytes,
+in binary mode, and a JSON file of the parameters without the key, after checking all bytes to be
+written with `echo.contains_secret`; on a hit it writes nothing. It uses the production client
+rules (no URL or exception text). All windows are a few hours long. Requests: for each route a
+three-hour window (AC-3); one multi-page case, forced with a small `length` rather than a large
+window (OQ-12, AC-4); a `DF` one; and `region-data` `NG` with `fuel-type-data` for the same
+respondent and labels (AC-25). `check-added-large-files`
+also applies to fixtures. Its default limit is 500 KB (pre-commit-hooks documentation; not verified
+from this repository), and the repository passes no arguments (`.pre-commit-config.yaml`, line 16),
+so recorded windows must stay well below it.
+
+**Zero rows.** The recorder fails, writing nothing, if any configured (route, respondent) returns
+zero rows (the `fromba` field for `interchange-data`). This is the check that validates the
+`fromba` and `respondent` codes used by the filters (AC-16, OQ-12).
+
+Then run gitleaks on the files
+before committing; the pre-commit `gitleaks` hook also runs on them.
+
+**AC-25 caveats.** That `NG` equals the fuel-type sum is not verified. If it fails, the cause may
+not be the period convention; the result goes to the human, and the test is not loosened. For
+the test to say anything about labels, the values must differ between adjacent labels, so it
+also asserts that the sums do not match at L ± 1h.
+
+## Related ADRs
+
+0001 (Delta, protocol), 0005 (late and revised data), 0009 (single writer), 0010 (ops in Delta),
+0011 (storage URIs), 0012 (logging). No new ADR is proposed.
