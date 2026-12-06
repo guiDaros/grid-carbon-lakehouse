@@ -1,0 +1,55 @@
+"""EIA constants match design.md "Constants" (specs/002-eia-ingestion, T1)."""
+
+from datetime import timedelta
+
+import pytest
+
+from gridcarbon.sources.eia import config
+
+
+def test_respondents() -> None:
+    assert config.RESPONDENTS == ("CISO", "ERCO")
+
+
+def test_routes_and_facets() -> None:
+    assert config.ROUTES == ("region-data", "fuel-type-data", "interchange-data")
+    assert dict(config.ROUTE_FACETS) == {
+        "region-data": ("respondent", "type"),
+        "fuel-type-data": ("respondent", "fueltype"),
+        "interchange-data": ("fromba", "toba"),
+    }
+
+
+def test_route_facets_cannot_be_changed_at_runtime() -> None:
+    with pytest.raises(TypeError):
+        config.ROUTE_FACETS["retail-sales"] = ("respondent", "type")  # type: ignore[index]
+
+
+def test_series_types() -> None:
+    assert config.REALISED_TYPES == ("D", "NG")
+    assert config.FORECAST_TYPE == "DF"
+    assert config.FORECAST_TYPE not in config.REALISED_TYPES
+
+
+def test_http_limits() -> None:
+    assert config.PAGE_LENGTH == 5000
+    assert config.MIN_REQUEST_INTERVAL_SECONDS == 1.0
+    assert config.REQUEST_TIMEOUT_SECONDS == 30.0
+
+
+def test_retry_policy() -> None:
+    assert config.MAX_ATTEMPTS == 5
+    assert config.BACKOFF_MIN_SECONDS == 1.0
+    assert config.BACKOFF_MAX_SECONDS == 60.0
+    assert config.RETRY_AFTER_CAP_SECONDS == 60.0
+
+
+def test_windows() -> None:
+    windows = (config.REPROCESSING_WINDOW, config.FORECAST_HORIZON)
+    assert windows == (timedelta(hours=72), timedelta(hours=72))
+    chunking = (config.CHUNK_SIZE, config.MAX_GAP)
+    assert chunking == (timedelta(days=7), timedelta(days=7))
+
+
+def test_ops_commit_attempts() -> None:
+    assert config.OPS_COMMIT_ATTEMPTS == 5

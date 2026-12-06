@@ -6,12 +6,14 @@ authors = [{ name = "guiDaros" }]
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
+    "arro3-core>=0.9.1",
     "deltalake>=1.7.0",
     "duckdb>=2.0.1",
     "httpx>=0.29.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "structlog>=26.1.0",
+    "tenacity>=9.2.1",
     "typer>=0.29.2",
 ]
 
