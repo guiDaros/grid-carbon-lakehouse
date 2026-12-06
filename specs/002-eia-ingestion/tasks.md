@@ -5,7 +5,7 @@
 > Some tasks are split (a/b) to keep a PR under about 400 changed lines, fixtures excluded. The
 > sizes behind the splits are estimates, not verified.
 
-- [ ] T1: `tenacity` and `arro3-core>=0.9.1` in `pyproject.toml` and `uv.lock`; `sources/eia/__init__.py` and `sources/eia/config.py` with the typed constants of `design.md`. Tests: constant values; guard that fails on `ZoneInfo(` in any file under `src/`. — D-34, AC-23
+- [x] T1: `tenacity` and `arro3-core>=0.9.1` in `pyproject.toml` and `uv.lock`; `sources/eia/__init__.py` and `sources/eia/config.py` with the typed constants of `design.md`. Tests: constant values; guard that fails on `ZoneInfo(` in any file under `src/`. — D-34, AC-23
 - [ ] T2: `sources/eia/planner.py`, pure, taking `now` and `covered_through` per (route, respondent) as plain values: regular window (D-29, D-37, D-38), backfill window, `DF` window, chunks, D-23 alignment rejection, coverage-advance rule (D-38), rejection of a future backfill `--end` (D-39). No network, no storage. Unit tests. — FR-2, FR-10, FR-11, AC-2 (partial), AC-13, AC-14 (partial), AC-15 (partial), AC-26 (partial), AC-27
 - [ ] T3a: split because creation and `MERGE` are reviewed separately. `delta_io.py` create-if-missing with protocol, schema and partition check, `append` with schema comparison; `partition_by` in `storage.create_table`. Unit tests on local tables, integration tests on Azurite. — FR-5 (partial), AC-5 (partial)
 - [ ] T3b: `delta_io.py` `MERGE` with parenthesised NULL-safe change predicate, insert-only `MERGE`, `retry_on_conflict`, timestamp-safe delta-rs `QueryBuilder` reads (not verified until tested here). Unit and Azurite integration tests, including rerun with no new commit. — FR-8 (partial), AC-5 (partial), AC-21 (partial)
