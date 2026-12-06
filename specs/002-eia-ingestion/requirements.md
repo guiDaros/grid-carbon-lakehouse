@@ -137,7 +137,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 - [ ] AC-21: Given a newer watermark, when an older value or a concurrent commit arrives, then the watermark does not move backwards and the conflicting write is retried (FR-11).
   - Amended 2026-12-04: given a larger `covered_through`, when an older chunk or a concurrent commit arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
 - [ ] AC-22: Given a successful run and a failed run, then each has one `ops.pipeline_runs` row with its status and no secret (FR-12).
-- [ ] AC-23: Given the sources under `src/`, when they are searched for `ZoneInfo(`, then there is no match (D-34).
+- [x] AC-23: Given the sources under `src/`, when they are searched for `ZoneInfo(`, then there is no match (D-34).
 - [ ] AC-24: Given a response holding a fake key raw, URL-encoded or base64, when the recorder processes it, then it fails and writes nothing (D-35).
 - [ ] AC-25: Given recorded fixtures, `region-data` `NG` at label L equals the sum of `fuel-type-data` at label L for the same respondent (D-36).
 - [ ] AC-26: Given a series watermark, when a backfill disjoint ahead of it is ingested, then bronze, silver and quarantine are written, the watermark is unchanged and a warning logs both values; when a contiguous chunk is ingested, the watermark advances; with no watermark, the chunk sets it (D-38).
