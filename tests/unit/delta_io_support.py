@@ -1,4 +1,4 @@
-"""A small partitioned table for the `delta_io` tests (specs/002 T3a), unit and integration."""
+"""Small tables for the `delta_io` unit tests (specs/002 T3a, T3b)."""
 
 from datetime import UTC, date, datetime, timedelta
 
@@ -89,3 +89,42 @@ def read_rows(table: DeltaTable) -> list[Row]:
         (run_id, offset, value, _EPOCH + at * _MICROSECOND, _EPOCH_DATE + timedelta(days=day))
         for run_id, offset, value, at, day in zip(*columns, strict=True)
     ]
+
+
+# For `MERGE`: key (type, at), one business column, two columns of run metadata.
+KEYED_SCHEMA = Schema(
+    [
+        DeltaField("type", PrimitiveType("string"), nullable=False),
+        DeltaField("at", PrimitiveType("timestamp"), nullable=False),
+        DeltaField("value", PrimitiveType("double"), nullable=True),
+        DeltaField("run_id", PrimitiveType("string"), nullable=False),
+        DeltaField("changes", PrimitiveType("integer"), nullable=False),
+    ]
+)
+KEYS = ["type", "at"]
+
+KEYED_FIELDS = [
+    Field("type", DataType.string(), nullable=False),
+    Field("at", UTC_MICROS, nullable=False),
+    Field("value", DataType.float64(), nullable=True),
+    Field("run_id", DataType.string(), nullable=False),
+    Field("changes", DataType.int32(), nullable=False),
+]
+
+# (type, at, value, run_id, changes)
+KeyedRow = tuple[str, datetime, float | None, str, int]
+
+
+def keyed_table(rows: list[KeyedRow], fields: list[Field] | None = None) -> Table:
+    fields = fields or KEYED_FIELDS
+    columns = [
+        Array([row[0] for row in rows], DataType.string()),
+        Array([micros(row[1]) for row in rows], DataType.int64()).cast(UTC_MICROS),
+        Array([row[2] for row in rows], DataType.float64()),
+        Array([row[3] for row in rows], DataType.string()),
+        Array([row[4] for row in rows], DataType.int32()),
+    ]
+    return Table.from_arrays(
+        [column.cast(field.type) for column, field in zip(columns, fields, strict=True)],
+        schema=ArrowSchema(fields),
+    )

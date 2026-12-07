@@ -6,7 +6,8 @@
 chunk fetches every page, checks it, then writes bronze, quarantine, silver and watermarks, in
 that order (requirements D-29 to D-31). All Delta writes go through delta-rs (ADR-0009), all
 paths through `storage.table_uri` (`src/gridcarbon/storage.py`, lines 71–92). `D-n`, `FR-n` and
-`AC-n` below refer to `requirements.md` of this spec.
+`AC-n` below refer to `requirements.md` of this spec, except D-40 onwards, which are defined
+in "Decisions added during implementation" below.
 
 Terms: a **window** is `[start, end)` in physical hours, each hour named by its start. A
 **label** is the raw EIA `period`, which names the end of the hour (D-28):
@@ -146,6 +147,8 @@ mode, requested window (or `None`), effective window and the chunks of each stre
 - Not covered by an existing test (not verified): `is_deltatable`, partitioned tables,
   insert-only `MERGE`, and `when_matched_update` with an expression such as
   `target.revision_count + 1`.
+  - Added 2026-12-07: `MERGE` into a partitioned table is not verified. T8 verifies it if silver
+    is partitioned.
 
 **Logging, CLI and run id**
 
@@ -258,6 +261,9 @@ handle that runs the `MERGE`, inside `retry_on_conflict`, so a concurrent commit
 reread and a new evaluation. The `MERGE` also updates only when
 `(source.covered_through > target.covered_through)`. A disjoint chunk logs a warning with
 `route`, `respondent`, `covered_through` and the chunk start.
+
+Amended 2026-12-07 (D-43): in the paragraph above, "a concurrent commit forces a reread" means
+a concurrent `MERGE`. A stale `MERGE` does not conflict after a plain append.
 
 `docs/design-doc.md` lines 32 and 41 still describe watermarks per series identity (T11).
 
@@ -435,6 +441,18 @@ before committing; the pre-commit `gitleaks` hook also runs on them.
 not be the period convention; the result goes to the human, and the test is not loosened. For
 the test to say anything about labels, the values must differ between adjacent labels, so it
 also asserts that the sums do not match at L ± 1h.
+
+## Decisions added during implementation
+
+Test names are in `tests/unit/test_delta_io_merge.py` unless another file is given.
+
+| # | Topic | Decision | Evidence |
+|---|---|---|---|
+| D-40 | `MERGE` keys | Added 2026-12-07: `merge` refuses, before writing, key columns that are missing or nullable in the table, and a source that repeats a key. delta-rs 1.7.0 silently inserts both rows of a new duplicate key, and a NULL key again on every run. | `test_delta_rs_alone_inserts_both_rows_of_a_new_duplicate_key`, `test_delta_rs_alone_inserts_a_null_key_again_on_every_run` (characterisation); `test_duplicate_source_keys_are_refused_and_write_nothing`, `test_unusable_keys_are_refused`, `test_nullable_key_column_is_refused` |
+| D-41 | Quarantine source | Added 2026-12-07: a caller that merges into a quarantine table (T7) first deduplicates identical records on (`route`, `record_hash`), invalid records as well as conflicting duplicates; otherwise D-40 refuses the source. | `test_duplicate_source_keys_are_refused_and_write_nothing` (insert-only cases) shows the refusal. The T7 deduplication has no test yet. |
+| D-42 | Commit-conflict retry | Added 2026-12-07: at most `OPS_COMMIT_ATTEMPTS` attempts on `CommitFailedError`, retried immediately with a reopened table, without backoff. The function passed to `retry_on_conflict` does the reopening. The HTTP backoff (D-6) is separate. | `test_retry_returns_the_result_after_simulated_conflicts`, `test_retry_gives_up_after_the_last_attempt`, `test_retry_does_not_retry_other_errors`, `test_a_real_conflict_is_resolved_by_reopening_and_rereading`; `test_a_stale_merge_conflicts_and_is_retried_on_a_new_handle` (`tests/integration/test_delta_io.py`). No test asserts the absence of a delay. |
+| D-43 | What forces a reread | Added 2026-12-07: a stale `MERGE` conflicts after a concurrent `MERGE`, not after a plain append. Reread-on-conflict therefore holds only for tables written by `MERGE` alone, as `ops/watermarks` is. | `test_delta_rs_does_not_report_a_conflict_after_a_concurrent_append` (local tables only); concurrent `MERGE`s: `tests/integration/test_spike_sq3.py` |
+| D-44 | `read_rows` | Added 2026-12-07: `read_rows` loads the whole table into memory; it is only for small ops tables. | `test_read_rows_returns_utc_datetimes_dates_and_nulls` covers the read; no test measures memory or size. |
 
 ## Related ADRs
 
