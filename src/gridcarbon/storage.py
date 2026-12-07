@@ -13,6 +13,7 @@ and never log the result. Execute the DuckDB statements with `configure_duckdb` 
 """
 
 import re
+from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -181,28 +182,49 @@ def duckdb_location(uri: str) -> str:
     return path[1:] if _DRIVE_PATH.match(path) else path
 
 
-def create_table(uri: str, schema: Schema, settings: Settings) -> DeltaTable:
+def create_table(
+    uri: str, schema: Schema, settings: Settings, partition_by: Sequence[str] | None = None
+) -> DeltaTable:
     """Create an empty Delta table at `uri` (from `table_uri`) with the pinned protocol.
 
-    Raises `ValueError`, writing nothing, if `schema` needs a table feature (e.g. a
-    timestamp without time zone). An existing table is an error, never overwritten.
+    `partition_by` names the partition columns, in order; `None` or empty for none.
+    Raises `ValueError`, writing nothing, if a partition column is not in `schema` or is
+    repeated, or if `schema` needs a table feature (e.g. a timestamp without time zone).
+    An existing table is an error, never overwritten.
     """
-    _check_schema_fits_protocol(schema)
+    partition_columns = list(partition_by or ())
+    _check_partition_columns(schema, partition_columns)
+    _check_schema_fits_protocol(schema, partition_columns)
     return DeltaTable.create(
         uri,
         schema,
         mode="error",
+        partition_by=partition_columns or None,
         configuration=_PROTOCOL_CONFIGURATION,
         storage_options=delta_storage_options(uri, settings).get_secret_value(),
     )
 
 
-def _check_schema_fits_protocol(schema: Schema) -> None:
+def _check_partition_columns(schema: Schema, partition_columns: list[str]) -> None:
+    # delta-rs 1.7.0 raises on an unknown partition column only after committing version
+    # 0, leaving a table that `is_deltatable` accepts but that cannot be opened.
+    names = {field.name for field in schema.fields}
+    unknown = [column for column in partition_columns if column not in names]
+    if unknown:
+        raise ValueError(f"partition columns not in the schema: {', '.join(unknown)}")
+    if len(set(partition_columns)) != len(partition_columns):
+        raise ValueError(f"partition columns repeated: {', '.join(partition_columns)}")
+
+
+def _check_schema_fits_protocol(schema: Schema, partition_columns: list[str]) -> None:
     # delta-rs upgrades the protocol silently, despite the pinned versions, when a type
     # needs a feature. Ask it on a throwaway local table instead of listing such types.
     with TemporaryDirectory() as directory:
         protocol = DeltaTable.create(
-            Path(directory).as_uri(), schema, configuration=_PROTOCOL_CONFIGURATION
+            Path(directory).as_uri(),
+            schema,
+            partition_by=partition_columns or None,
+            configuration=_PROTOCOL_CONFIGURATION,
         ).protocol()
 
     features = sorted({*(protocol.reader_features or []), *(protocol.writer_features or [])})
