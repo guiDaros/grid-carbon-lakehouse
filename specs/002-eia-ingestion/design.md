@@ -19,16 +19,16 @@ What is **not verified** about EIA (everything else cites a source):
 
 | Item | State |
 |---|---|
-| `start` inclusive | Not verified on any route. One query returned the `start` period (`docs/sources.md`, "`start` / `end`"), but D-5 keeps it unverified until the AC-3 fixtures. |
-| `end` inclusive | Observed once (`docs/sources.md`, "`start` / `end`"); route of that query not recorded. |
+| `start` inclusive | Verified 2026-12-08 on all three routes, one window (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
+| `end` inclusive | Verified 2026-12-08 on all three routes, one window (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
 | Hour-ending label | Tested for `region-data`, CISO, `D`, 8 hours (`docs/spikes/002-period-convention.md`, lines 42–54). Other types and routes: not verified. |
-| Facet names `fueltype`, `fromba`, `toba` | Recorded as checked in requirements OQ-1; `docs/sources.md` finding 12 still says to verify. `respondent` and `type` appear in `src/gridcarbon/sources/credentials.py`, lines 39–40. |
-| Respondent codes usable as `fromba` values | Not verified. |
+| Facet names `fueltype`, `fromba`, `toba` | Verified 2026-12-08 as row fields and sort columns (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
+| Respondent codes usable as `fromba` values | Verified 2026-12-08 for CISO and ERCO: the filter returned only matching rows (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
 | `fromba` is the reporting BA; positive value = export | Not verified. |
-| Envelope fields `response.total`, `response.data` | `total` is in `docs/sources.md` finding 1. The name `data` and the JSON type of `total`: not verified. |
-| Row fields | `period` and `value` as strings and `value-units`: `docs/sources.md`, "Time format" and "Values". For `fuel-type-data` and `interchange-data`: not verified. |
-| Sort parameter syntax; `facets[fueltype][]`, `facets[fromba][]` syntax | Not verified. |
-| Pagination on `fuel-type-data`, `interchange-data` | Not verified (OQ-12). |
+| Envelope fields `response.total`, `response.data` | Verified 2026-12-08: `total` is a string, rows are in `data` (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
+| Row fields | `period` and `value` as strings and `value-units`: Verified 2026-12-08 on all three routes (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
+| Sort parameter syntax; `facets[fueltype][]`, `facets[fromba][]` syntax | Sort and `facets[fromba][]`: Verified 2026-12-08 (`docs/sources.md`, "Recorder run (spec 002, T4)"). `facets[fueltype][]`: not verified (never sent). |
+| Pagination on `fuel-type-data`, `interchange-data` | Verified 2026-12-08 with `offset` / `length`, one window (OQ-12) (`docs/sources.md`, "Recorder run (spec 002, T4)"). |
 | `Retry-After` sent by EIA, and its format | Not verified. |
 
 ## Components & files
