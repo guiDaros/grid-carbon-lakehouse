@@ -108,6 +108,7 @@ mode, requested window (or `None`), effective window and the chunks of each stre
 - Retry (`tenacity`): statuses 429, 500, 502, 503, 504, `httpx.TimeoutException` and
   `httpx.NetworkError`; nothing else. A numeric `Retry-After` replaces the computed wait, capped
   at 60 s; any other form is ignored.
+  Amended 2026-12-08 (D-45): `httpx.RemoteProtocolError` is retried too.
 - Errors follow `credentials.py` (module docstring, lines 1–10; `check_source`, lines 166–189):
   no `raise_for_status()`, no httpx exception text, no response body. `EiaError` holds fixed
   text, route, status code and exception class name, and is raised `from None`.
@@ -454,6 +455,9 @@ Test names are in `tests/unit/test_delta_io_merge.py` unless another file is giv
 | D-42 | Commit-conflict retry | Added 2026-12-07: at most `OPS_COMMIT_ATTEMPTS` attempts on `CommitFailedError`, retried immediately with a reopened table, without backoff. The function passed to `retry_on_conflict` does the reopening. The HTTP backoff (D-6) is separate. | `test_retry_returns_the_result_after_simulated_conflicts`, `test_retry_gives_up_after_the_last_attempt`, `test_retry_does_not_retry_other_errors`, `test_a_real_conflict_is_resolved_by_reopening_and_rereading`; `test_a_stale_merge_conflicts_and_is_retried_on_a_new_handle` (`tests/integration/test_delta_io.py`). No test asserts the absence of a delay. |
 | D-43 | What forces a reread | Added 2026-12-07: a stale `MERGE` conflicts after a concurrent `MERGE`, not after a plain append. Reread-on-conflict therefore holds only for tables written by `MERGE` alone, as `ops/watermarks` is. | `test_delta_rs_does_not_report_a_conflict_after_a_concurrent_append` (local tables only); concurrent `MERGE`s: `tests/integration/test_spike_sq3.py` |
 | D-44 | `read_rows` | Added 2026-12-07: `read_rows` loads the whole table into memory; it is only for small ops tables. | `test_read_rows_returns_utc_datetimes_dates_and_nulls` covers the read; no test measures memory or size. |
+| D-45 | Retried transport errors | Added 2026-12-08: `httpx.TimeoutException`, `httpx.NetworkError` and `httpx.RemoteProtocolError` are retried; no other exception is. A server that disconnects without a response is a transient failure, and D-6 says connection errors; httpx reports it as `RemoteProtocolError`, which also covers other protocol violations by the server. | `test_a_timeout_or_connection_error_then_200_succeeds`, `test_exhausted_connection_errors_leak_nothing`, `test_any_other_error_fails_without_a_retry` (`tests/unit/test_eia_client.py`) |
+| D-46 | Redirects | Added 2026-12-08: redirects are never followed, even if the injected `httpx.Client` allows them. The key is a query parameter, so a redirect target that repeats the query would send it to another host. A redirect status fails the request without a retry. | `test_the_request_has_a_timeout_and_follows_no_redirect`, `test_any_other_status_fails_without_a_retry` (`tests/unit/test_eia_client.py`) |
+| D-47 | Retry log | Added 2026-12-08: one warning line per retry, with the route, the attempt, the status code or error class and the wait; never the URL (NFR-4). | `test_retries_are_logged_without_url_or_key` (`tests/unit/test_eia_client.py`) |
 
 ## Related ADRs
 
