@@ -2,7 +2,11 @@
 
 Shared by the client and the fixture recorder. `api_key` is added only at send time, so
 parameters built here can be stored and logged. Parameters are (name, value) pairs because
-names repeat. The sort and facet syntax is not verified until fixtures are recorded.
+names repeat.
+
+The sort syntax and the `respondent`, `type` and `fromba` facet filters were verified by the
+recorded fixtures; `facets[fueltype][]` is not verified, as it was never sent (`docs/sources.md`,
+"Recorder run (spec 002, T4)").
 """
 
 from typing import Final
