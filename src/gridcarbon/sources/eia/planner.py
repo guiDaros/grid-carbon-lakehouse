@@ -19,6 +19,7 @@ from gridcarbon.sources.eia.config import (
     FORECAST_HORIZON,
     FUEL_TYPE_DATA,
     INTERCHANGE_DATA,
+    LABEL_FORMAT,
     MAX_GAP,
     REGION_DATA,
     REPROCESSING_WINDOW,
@@ -29,8 +30,6 @@ from gridcarbon.windows import TimeWindow
 
 # One physical hour: the label offset (D-28) and the coverage contiguity step (D-38).
 HOUR: Final = timedelta(hours=1)
-# EIA `period` label format for `frequency=hourly`.
-LABEL_FORMAT: Final = "%Y-%m-%dT%H"
 
 
 class PlanError(ValueError):

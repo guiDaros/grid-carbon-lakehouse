@@ -11,7 +11,7 @@
 | Endpoint | `https://api.eia.gov/v2/electricity/rto/region-data/data/` ✅ (demand/forecast/net generation/interchange by balancing authority) |
 | Other endpoints | `.../rto/fuel-type-data/data/` (generation by fuel type), `.../rto/interchange-data/data/` (BA-to-BA): both routes exist 📄 ([OpenAPI file](https://www.eia.gov/opendata/eia-api-swagger.zip), `paths`) |
 | Time format | `period` like `2026-11-20T08` (`YYYY-MM-DD"T"HH24`), with `frequency=hourly` ✅ — UTC 👁 2026-12-03: the [EIA API Dashboard](https://www.eia.gov/opendata/browser/electricity/rto/region-data) (`region-data`, "Frequency") showed "hourly (UTC)"; no copy was saved |
-| `start` / `end` | Both inclusive. 📄 When `start` and `end` are identical, the API returns all data inclusive of those bounds ([API documentation](https://www.eia.gov/opendata/documentation.php), "APIv2 Patch Notes", v2.1.11). 👁 2026-12-04: one hourly query with `start=2025-01-01T00` and `end=2025-01-01T02` returned periods 00, 01 and 02. Re-check with a fixture test in spec 002. |
+| `start` / `end` | Both inclusive. 📄 When `start` and `end` are identical, the API returns all data inclusive of those bounds ([API documentation](https://www.eia.gov/opendata/documentation.php), "APIv2 Patch Notes", v2.1.11). 👁 2026-12-04: one hourly query with `start=2025-01-01T00` and `end=2025-01-01T02` returned periods 00, 01 and 02. Re-check with a fixture test in spec 002. 👁 2026-12-08: inclusive on all three routes for one window (see "Recorder run (spec 002, T4)"). |
 | Values | Returned as **strings** (e.g. `"23260"`) with `value-units` → must cast and validate ✅ |
 | Revisions | Values are revised after publication → reprocessing window (ADR-0005) |
 
@@ -19,6 +19,7 @@
 1. **Max 5,000 rows per JSON response.** The API returns a `warnings` entry ("incomplete return") and a `response.total` count when the limit is hit. ✅
    → Ingestion must **paginate with `offset`/`length`** until `total` is reached, and/or split the time window into chunks. Treat the "incomplete return" warning as an error if pagination is not complete. (Spec 002.)
    → `length` is the number of rows to return (max 5,000 in JSON), `offset` the number of rows to skip 📄 ([API documentation](https://www.eia.gov/opendata/documentation.php), "Pagination"; [FAQ](https://www.eia.gov/opendata/faqs.php), "The Data is Wrong"). Always send an explicit `sort`.
+   → 👁 2026-12-08: the warning also appears when `length` is below `total`, on every page (see "Recorder run (spec 002, T4)").
 2. **Several series types share the same endpoint**, identified by `type`: `D` (demand), `DF` (day-ahead demand forecast), `NG` (net generation), `TI` (total interchange). ✅
    → Always request/filter explicitly by `type` (`facets[type][]=...`).
    → **Forecasts (`DF`) have future timestamps** (e.g. `2026-11-20T08` returned on 2026-11-19). Freshness checks and watermarks **must be computed per type**, never from the max timestamp across all types — otherwise forecasts make stale actuals look fresh.
@@ -27,11 +28,50 @@
 5. **License/attribution:** public domain; cite "Source: U.S. Energy Information Administration" with the publication date. 📄 ([Copyrights and Reuse](https://www.eia.gov/about/copyrights_reuse.php), "Public domain and use of EIA content")
 6. To verify: whether the API's `period` marks the **end** of the hour, as EIA-930 published data does ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Time reporting") ❓ (spec 002)
 7. To verify: whether EIA responses echo `api_key`. 👁 2026-12-04: the 10 responses checked did not contain the key; this is limited to those 10 responses. Check each route before storing raw payloads in bronze ❓ (spec 002)
+   → 👁 2026-12-08: checked on all three routes, key not found (see "Recorder run (spec 002, T4)").
 8. 👁 2026-12-03: data routes (`region-data`, `retail-sales`) returned HTTP 503 with a valid key; metadata routes return 200. Cause not established; email to EIA support pending.
 9. 👁 2026-12-04: a `region-data` request with `frequency=daily` returned HTTP 400, stating that the only valid frequencies are `hourly` and `local-hourly`.
 10. 👁 2026-12-04: `frequency=local-hourly` on `region-data` returned HTTP 500 once, with the same filters; not retried. Not used by the pipeline.
 11. 👁 2026-12-04: `frequency=hourly` on `region-data` returns rows newest first, with no timezone field.
-12. 👁 2026-12-04: `fuel-type-data` and `interchange-data` returned HTTP 200 with `frequency=hourly`. Facets and pagination: ❓ (spec 002)
+    → 👁 2026-12-08: an explicit ascending `sort` was applied in one window (see "Recorder run (spec 002, T4)").
+12. 👁 2026-12-04: `fuel-type-data` and `interchange-data` returned HTTP 200 with `frequency=hourly`. Facets and pagination: 👁 2026-12-08, see "Recorder run (spec 002, T4)".
+
+### Recorder run (spec 002, T4)
+
+👁 2026-12-08: `tests/tools/record_eia_fixtures.py`, run in Git Bash on Windows. Window labels
+`2025-01-15T19` to `2025-01-15T21`, respondents CISO and ERCO, 14 responses, fixtures in
+`tests/fixtures/eia/` (28 files, about 61 KB of content).
+**These observations hold for this window and these respondents only.**
+
+| Route | Key echoed (raw, URL-encoded, base64) | Labels requested → returned | Rows CISO / ERCO | Pagination (`length=10`) |
+|---|---|---|---|---|
+| `region-data` (`D`, `NG`) | not found | 19..21 → 19..21 | 6 / 6 | not tested by this run |
+| `region-data` (`DF`) | not found | 19..21 → 19..21 | 3 / 3 | not tested by this run |
+| `fuel-type-data` | not found | 19..21 → 19..21 | 24 / 27 | 6 pages, 51 rows, 51 distinct, same rows as the single page |
+| `interchange-data` (`fromba`) | not found | 19..21 → 19..21 | 33 / 6 | 4 pages, 39 rows, 39 distinct, same rows as the single page |
+
+- **Key echo:** not found in any of the 14 responses; a search of the written files for the raw
+  key found nothing, and the gitleaks pre-commit hook passed on the staged fixtures. Responses
+  repeat the request parameters in a top-level `request` object, without `api_key`.
+- **`start` / `end`:** both inclusive on each route, and no label outside them was returned.
+- **Pagination:** `offset` / `length` returned every row once on `fuel-type-data` and
+  `interchange-data`, with the same `total` on every page.
+- **Incomplete-return warning:** every paged response, the last page included, has a top-level
+  `warnings` entry `incomplete return`; its text mentions the 5,000-row limit although `length`
+  was 10. The warning alone does not mean that rows are missing: compare the row count with
+  `total`.
+- **Envelope and rows:** `response.total` is a JSON string and the rows are in `response.data`.
+  `value` is a string and `value-units` is `megawatthours`. `fuel-type-data` rows carry
+  `fueltype`; `interchange-data` rows carry `fromba` and `toba`.
+- **Filters:** `facets[respondent][]`, `facets[type][]` and `facets[fromba][]` returned only the
+  requested values. CISO and ERCO are accepted as `fromba` values. No `fueltype` or `toba`
+  filter was sent.
+- **Sort:** rows came back ascending by `period`, then by the two facet columns, as requested.
+
+Still open:
+- ❓ Whether `fromba` is the reporting balancing authority.
+- ❓ Whether a positive interchange value means export.
+- ❓ Whether the sort order stays stable beyond this window.
 
 ## ENTSO-E Transparency Platform (Europe)
 

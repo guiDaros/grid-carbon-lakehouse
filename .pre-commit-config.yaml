@@ -8,8 +8,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
+      # Recorded EIA bytes must stay as received (specs/002, D-35).
       - id: trailing-whitespace
+        exclude: ^tests/fixtures/eia/
       - id: end-of-file-fixer
+        exclude: ^tests/fixtures/eia/
       - id: check-yaml
       - id: check-toml
       - id: check-merge-conflict

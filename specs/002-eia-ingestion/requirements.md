@@ -217,11 +217,12 @@ Should a window that is not aligned to the hour be rejected or rounded?
 
 - Proposed: reject it.
 
-### OQ-12: open: answered by the recorder (D-35); does not block the start of implementation
+### OQ-12: answered by the recorder (D-35)
 
 Do `fuel-type-data` and `interchange-data` paginate and treat `end` like `region-data`? To be answered by fixtures during implementation.
 
 - Amended 2026-12-04: also asks whether `start` and `end` are inclusive on every route.
+- Answered 2026-12-08: both routes paginate with `offset` / `length`, and `start` and `end` were inclusive on all three routes for the recorded window (`docs/sources.md`, "Recorder run (spec 002, T4)").
 
 ### OQ-13: decided (D-24)
 
