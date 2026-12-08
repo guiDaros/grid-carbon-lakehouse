@@ -1,0 +1,2 @@
+# Recorded EIA bytes: no line-ending conversion (specs/002, D-35).
+tests/fixtures/eia/** -text

@@ -68,6 +68,8 @@ files = ["src", "tests"]
 # --- pytest -----------------------------------------------------------------
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# So that unit tests can import the scripts under tests/tools/.
+pythonpath = ["tests/tools"]
 # -rs prints why tests were skipped (e.g. Azurite unreachable).
 addopts = ["-m", "not integration", "--strict-markers", "-rs"]
 markers = [

@@ -32,6 +32,9 @@ ROUTE_FACETS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
     }
 )
 
+# EIA `period` label format for `frequency=hourly`.
+LABEL_FORMAT: Final = "%Y-%m-%dT%H"
+
 # D-16: `region-data` series types.
 REALISED_TYPES: Final[tuple[str, ...]] = ("D", "NG")
 FORECAST_TYPE: Final = "DF"

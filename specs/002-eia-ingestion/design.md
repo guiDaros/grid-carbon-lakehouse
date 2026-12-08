@@ -423,8 +423,9 @@ insert-only and update `MERGE`, protocol 1/2) and a full run twice over `az://`.
 in binary mode, and a JSON file of the parameters without the key, after checking all bytes to be
 written with `echo.contains_secret`; on a hit it writes nothing. It uses the production client
 rules (no URL or exception text). All windows are a few hours long. Requests: for each route a
-three-hour window (AC-3); one multi-page case, forced with a small `length` rather than a large
-window (OQ-12, AC-4); a `DF` one; and `region-data` `NG` with `fuel-type-data` for the same
+three-hour window (AC-3); a multi-page case for `fuel-type-data` and one for `interchange-data`
+(amended 2026-12-08: one case could not answer OQ-12 for both), forced with a small `length`
+rather than a large window (OQ-12, AC-4); a `DF` one; and `region-data` `NG` with `fuel-type-data` for the same
 respondent and labels (AC-25). `check-added-large-files`
 also applies to fixtures. Its default limit is 500 KB (pre-commit-hooks documentation; not verified
 from this repository), and the repository passes no arguments (`.pre-commit-config.yaml`, line 16),

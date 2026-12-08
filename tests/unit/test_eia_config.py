@@ -25,6 +25,10 @@ def test_route_facets_cannot_be_changed_at_runtime() -> None:
         config.ROUTE_FACETS["retail-sales"] = ("respondent", "type")  # type: ignore[index]
 
 
+def test_label_format() -> None:
+    assert config.LABEL_FORMAT == "%Y-%m-%dT%H"
+
+
 def test_series_types() -> None:
     assert config.REALISED_TYPES == ("D", "NG")
     assert config.FORECAST_TYPE == "DF"
