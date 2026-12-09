@@ -42,6 +42,10 @@ FORECAST_TYPE: Final = "DF"
 # D-9: maximum rows per page.
 PAGE_LENGTH: Final = 5000
 
+# D-48 (design choice): most pages of one chunk; 250,000 rows at `PAGE_LENGTH`, far above a
+# 7-day chunk, so a larger `total` is a malfunction, not data.
+MAX_PAGES: Final = 50
+
 # D-25: minimum interval between request starts, retries included (NFR-1).
 MIN_REQUEST_INTERVAL_SECONDS: Final = 1.0
 

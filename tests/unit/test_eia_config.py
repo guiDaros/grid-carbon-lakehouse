@@ -37,6 +37,7 @@ def test_series_types() -> None:
 
 def test_http_limits() -> None:
     assert config.PAGE_LENGTH == 5000
+    assert config.MAX_PAGES == 50
     assert config.MIN_REQUEST_INTERVAL_SECONDS == 1.0
     assert config.REQUEST_TIMEOUT_SECONDS == 30.0
 
