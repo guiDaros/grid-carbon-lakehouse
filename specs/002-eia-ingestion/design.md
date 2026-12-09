@@ -297,8 +297,14 @@ CLI: run_id, settings
              4. MERGE quarantine       (insert-only; skipped if empty)
              5. MERGE silver           (skipped if empty)
              6. MERGE watermarks       (realised streams only; contiguity, retry-with-reread)
+             (Amended 2026-12-09, D-51: step 4b, the quarantine-rate guard, sits between 4 and 5.)
          └─ pipeline_runs: succeeded | failed
 ```
+
+Amended 2026-12-09 (D-51): the write order of a chunk is bronze, quarantine, quarantine-rate guard,
+silver, watermark. If more than `QUARANTINE_MAX_SHARE` of the records read are quarantined, the guard
+fails the chunk and the run, after bronze and quarantine are written and before silver and the
+watermark.
 
 Streams run in this order: `region-data` realised, `region-data` forecast, `fuel-type-data`,
 `interchange-data`. The first failure stops the whole run, so a later chunk can never advance a
@@ -325,6 +331,7 @@ leaves the watermark as it is.
 | Fetch: retries exhausted, other status, bad envelope, count mismatch | Nothing from this chunk; earlier chunks committed | Rerun |
 | Key echo | Same; run aborts | Investigate before rerunning |
 | After bronze, before silver | Bronze pages (and maybe quarantine rows) | Rerun appends bronze again |
+| Quarantine-rate guard (D-51) | Bronze pages and quarantine rows; no silver, no watermark | Fix the cause; the next regular run refetches the window because the watermark did not move |
 | After silver, before watermarks | Silver updated, watermark behind | Rerun; silver unchanged, coverage advances |
 | Watermark conflicts exhausted | As above | Rerun |
 | Final `pipeline_runs` write, or process killed | Row stays `running` | Known limitation |
@@ -462,6 +469,7 @@ Test names are in `tests/unit/test_delta_io_merge.py` unless another file is giv
 | D-48 | Page cap | Added 2026-12-09: a chunk is at most `MAX_PAGES` (50) pages, 250,000 rows at length 5,000, far above a 7-day chunk. A chunk fails if `ceil(total / length)` is above it (checked on the first page, before any further request), and also if the page counter reaches it before `total` is met (short pages). Without it, a huge `total` would keep the loop running. The value is a design choice, not derived from EIA. | `test_a_total_that_needs_too_many_pages_fails_after_the_first_request`, `test_the_largest_total_within_the_cap_is_accepted`, `test_total_one_page_over_the_cap_fails`, `test_short_pages_cannot_loop_past_the_cap` (`tests/unit/test_eia_pagination.py`) |
 | D-49 | Hash text | Added 2026-12-09: `value_hash` and `record_hash` are SHA-256 over the UTF-8 bytes of compact JSON written with `ensure_ascii=True` (pure ASCII, so no platform dependence). `value_hash` writes the value as `float.__repr__` (`25278.0`, never `25278`) and refuses a non-finite value; `record_hash` sorts keys and writes `NaN` rather than failing, so an invalid record still reaches quarantine. | `test_value_hash_has_a_fixed_canonical_text_and_digest`, `test_record_hash_has_a_fixed_canonical_text_and_digest`, `test_record_hash_does_not_crash_on_a_non_finite_value_or_a_lone_surrogate` (`tests/unit/test_eia_tables.py`) |
 | D-50 | Row models | Added 2026-12-09: row models are strict. `value` is an ASCII numeric string or null (a JSON number is invalid), `-0` is stored as `0.0`, `value-units` is required like `value` (explicit null valid, missing key invalid), the respondent (`fromba` for `interchange-data`) must be a configured one, `period` stays the raw label (conversion to `period_start_utc` is the parser's, T6b), unknown fields are ignored. | `tests/unit/test_eia_rows.py` |
+| D-51 | Quarantine-rate guard | Added 2026-12-09 (FR-7 amended, AC-28): if more than 5% of the records read in a (route, chunk) are quarantined (invalid records and conflicting duplicates), the chunk fails AFTER bronze and quarantine are written and BEFORE the silver `MERGE` and the watermark advance; the run fails like any failed chunk. Without it, a source format change would quarantine everything while the watermark advances, and the window would drop out of the 72 h re-pull: data silently marked as covered. The evidence stays in bronze and quarantine; once fixed, the next regular run refetches the window because the watermark did not move. `QUARANTINE_MAX_SHARE = 0.05` in `sources/eia/config.py`; the check is a pure function in `writers.py` (T7); T10a wires it into the run order. The share is `len(ParsedChunk.quarantine) / rows_read`, before the D-41 deduplication, compared as an exact fraction (exactly 5% passes; zero rows read passes). | `tests/unit/test_eia_writers.py` (boundary tests) |
 
 ## Related ADRs
 
