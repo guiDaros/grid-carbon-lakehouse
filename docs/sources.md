@@ -73,6 +73,28 @@ Still open:
 - ❓ Whether a positive interchange value means export.
 - ❓ Whether the sort order stays stable beyond this window.
 
+**AC-25 on the same fixtures** (👁 2026-12-09, `region-data` `NG` against the sum of all
+`fuel-type-data` fuel types, same respondent; MWh; label hour on 2025-01-15):
+
+| Respondent | Label | NG | Sum at L-1h | Sum at L | Sum at L+1h | NG - sum at L |
+|---|---|---|---|---|---|---|
+| CISO | 19 | 25278 | not recorded | 25279 | 24547 | -1 |
+| CISO | 20 | 24547 | 25279 | 24547 | 23794 | 0 |
+| CISO | 21 | 23795 | 24547 | 23794 | not recorded | +1 |
+| ERCO | 19 | 51453 | not recorded | 51452 | 50240 | +1 |
+| ERCO | 20 | 50240 | 51452 | 50240 | 49413 | 0 |
+| ERCO | 21 | 49414 | 50240 | 49413 | not recorded | +1 |
+
+- Every fuel-type value is an integer number of MWh and none is null (CISO 8 fuel types,
+  ERCO 9). NG is published as its own integer. The two are rounded independently, so the
+  difference at L is 0 or ±1 MWh, not always 0. Rounding is the explanation that fits the
+  numbers; EIA's rounding method was not looked up.
+- Neighbour hours differ from NG by about 700 to 1,200 MWh (smallest: 731, CISO 19 against L+1h;
+  largest: 1,213, ERCO 19 against L+1h), far outside the rounding. So the fixtures support the hour-ending
+  label for `fuel-type-data` (D-28, D-36) for these two respondents and this window.
+- Only label 20 has both neighbours: the window holds labels 19 to 21, so L-1h is missing for
+  19 and L+1h for 21. The test checks every neighbour that exists.
+
 ## ENTSO-E Transparency Platform (Europe)
 
 | Item | Notes |

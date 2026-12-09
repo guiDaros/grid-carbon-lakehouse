@@ -414,7 +414,7 @@ endpoint (NFR-5).
 | AC-22 | Unit | `pipeline_runs` rows for success and failure |
 | AC-23 | Unit | Reads every `*.py` under `src/`; fails on `ZoneInfo(` |
 | AC-24 | Unit | Recorder with a fake key in each encoding writes no file |
-| AC-25 | Unit on recorded fixtures | `NG` at L equals the sum of all fuel types at L, per respondent |
+| AC-25 | Unit on recorded fixtures | `NG` at L is within 1 MWh of the sum of all fuel types at L, per respondent, and more than 1 MWh from the sum at every neighbour hour present (amended 2026-12-09) |
 | AC-26 | Unit | Pure rule; disjoint, contiguous, first and multi-chunk backfills, all-null response, failed silver `MERGE`; warning content |
 | AC-27 | Unit | Pure planner with a fixed `now`: later `end` rejected, equal `end` accepted |
 
@@ -460,6 +460,8 @@ Test names are in `tests/unit/test_delta_io_merge.py` unless another file is giv
 | D-46 | Redirects | Added 2026-12-08: redirects are never followed, even if the injected `httpx.Client` allows them. The key is a query parameter, so a redirect target that repeats the query would send it to another host. A redirect status fails the request without a retry. | `test_the_request_has_a_timeout_and_follows_no_redirect`, `test_any_other_status_fails_without_a_retry` (`tests/unit/test_eia_client.py`) |
 | D-47 | Retry log | Added 2026-12-08: one warning line per retry, with the route, the attempt, the status code or error class and the wait; never the URL (NFR-4). | `test_retries_are_logged_without_url_or_key` (`tests/unit/test_eia_client.py`) |
 | D-48 | Page cap | Added 2026-12-09: a chunk is at most `MAX_PAGES` (50) pages, 250,000 rows at length 5,000, far above a 7-day chunk. A chunk fails if `ceil(total / length)` is above it (checked on the first page, before any further request), and also if the page counter reaches it before `total` is met (short pages). Without it, a huge `total` would keep the loop running. The value is a design choice, not derived from EIA. | `test_a_total_that_needs_too_many_pages_fails_after_the_first_request`, `test_the_largest_total_within_the_cap_is_accepted`, `test_total_one_page_over_the_cap_fails`, `test_short_pages_cannot_loop_past_the_cap` (`tests/unit/test_eia_pagination.py`) |
+| D-49 | Hash text | Added 2026-12-09: `value_hash` and `record_hash` are SHA-256 over the UTF-8 bytes of compact JSON written with `ensure_ascii=True` (pure ASCII, so no platform dependence). `value_hash` writes the value as `float.__repr__` (`25278.0`, never `25278`) and refuses a non-finite value; `record_hash` sorts keys and writes `NaN` rather than failing, so an invalid record still reaches quarantine. | `test_value_hash_has_a_fixed_canonical_text_and_digest`, `test_record_hash_has_a_fixed_canonical_text_and_digest`, `test_record_hash_does_not_crash_on_a_non_finite_value_or_a_lone_surrogate` (`tests/unit/test_eia_tables.py`) |
+| D-50 | Row models | Added 2026-12-09: row models are strict. `value` is an ASCII numeric string or null (a JSON number is invalid), `-0` is stored as `0.0`, `value-units` is required like `value` (explicit null valid, missing key invalid), the respondent (`fromba` for `interchange-data`) must be a configured one, `period` stays the raw label (conversion to `period_start_utc` is the parser's, T6b), unknown fields are ignored. | `tests/unit/test_eia_rows.py` |
 
 ## Related ADRs
 
