@@ -81,6 +81,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
   - Amended 2026-12-04: silver stores `period_start_utc` = `period` minus 1 hour; bronze keeps the raw label (D-28).
 - FR-7: Records that fail validation shall go to quarantine without stopping the run.
   - Amended 2026-12-04: null values are valid, exact duplicates collapse and conflicting duplicates are quarantined; an invalid envelope fails the chunk (D-30).
+  - Amended 2026-12-09: Records that fail validation shall go to quarantine without stopping the run, unless more than 5% of the records read in a (route, chunk) are quarantined, invalid records and conflicting duplicates together; then the chunk fails after bronze and quarantine are written and before the silver `MERGE` and the watermark advance, and the run fails (D-51).
 - FR-8: Silver shall be written with `MERGE` on the natural key. An existing row shall be updated only when its value hash changed.
 - FR-9: Forecast and realised rows shall share one table, and a flag column shall tell them apart.
 - FR-10: Each regular run shall also re-pull the last 72 hours.
@@ -121,6 +122,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 - [ ] AC-10: Given a fake API key, when a run succeeds or fails, then the key is absent from bronze, logs and exception messages.
 - [ ] AC-11: Given one real response per route, when it is searched for the API key, then the result is recorded in `docs/sources.md` before that route writes to bronze (manual check).
 - [ ] AC-12: Given an invalid record among valid ones, when they are ingested, then it goes to quarantine and the valid ones reach silver.
+  - Amended 2026-12-09: holds for a chunk at or under the D-51 threshold (at most 5% of the records read quarantined).
 - [ ] AC-13: Given realised watermarks, when a regular run is planned, then `end` is now floored to the hour and `start` follows D-29; with no watermark it fails and asks for a backfill (D-29).
   - Amended 2026-12-04: `start` is the earlier of (the minimum, over configured (route, respondent), of the newest realised watermark, plus 1 hour) and (`end` minus 72 hours); forecast watermarks and an older series next to a newer one in the same pair do not change it; a pair with no realised watermark fails (D-37).
   - Amended 2026-12-04: given `covered_through` per (route, respondent), `start` is the earlier of (the minimum `covered_through` plus 1 hour) and (`end` minus 72 hours); a configured pair with no watermark fails and asks for a backfill (D-37, D-38).
@@ -132,6 +134,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 - [ ] AC-17: Given a response that holds the key raw, URL-encoded or base64, when its chunk is fetched, then the run aborts, nothing from that chunk is written and earlier chunks stay (D-27, D-31).
   - Amended 2026-12-04: this includes a base64 occurrence embedded in a longer encoded text, at each of the three alignments (D-12).
 - [ ] AC-18: Given null values, exact duplicates and conflicting duplicates, then nulls reach silver as NULL, exact duplicates give one row and conflicting records go to quarantine; running again adds no quarantine rows (D-30).
+  - Amended 2026-12-09: holds for a chunk at or under the D-51 threshold (at most 5% of the records read quarantined).
 - [ ] AC-19: Given an invalid envelope or a failed page, then nothing from that chunk is written (D-30, D-31).
 - [ ] AC-20: Given a new row, a rerun and then a revision, then `first_seen_at` never changes, and `last_updated_at` and `revision_count` change only on the revision (D-32).
 - [ ] AC-21: Given a newer watermark, when an older value or a concurrent commit arrives, then the watermark does not move backwards and the conflicting write is retried (FR-11).
@@ -144,6 +147,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 - [ ] AC-26: Given a series watermark, when a backfill disjoint ahead of it is ingested, then bronze, silver and quarantine are written, the watermark is unchanged and a warning logs both values; when a contiguous chunk is ingested, the watermark advances; with no watermark, the chunk sets it (D-38).
   - Amended 2026-12-04: "series watermark" means the stream watermark (source, route, respondent). A contiguous chunk advances it to the chunk's effective end minus 1 hour, also when the response has no values, including across the chunks of one run; a chunk whose silver `MERGE` fails does not advance it.
 - [ ] AC-27: Given a backfill whose `--end` is later than now floored to the hour (UTC), when it is planned, then it is rejected with a clear error before any request; an `--end` equal to that hour is accepted (D-39).
+- [ ] AC-28 (D-51): Given a (route, chunk) where more than 5% of the records read are quarantined, when it is ingested, then bronze and quarantine are written, nothing from that chunk reaches silver, the watermark does not advance, and the run fails with an error naming the route and the share; a chunk at exactly 5% succeeds.
 
 ## 6. Open questions
 

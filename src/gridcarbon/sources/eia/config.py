@@ -68,3 +68,7 @@ MAX_GAP: Final = timedelta(days=7)
 
 # Design choice: attempts for an ops `MERGE` that hits a Delta commit conflict.
 OPS_COMMIT_ATTEMPTS: Final = 5
+
+# D-51: largest share of the records read in a (route, chunk) that may be quarantined
+# (invalid records and conflicting duplicates); above it the chunk and the run fail.
+QUARANTINE_MAX_SHARE: Final = 0.05
