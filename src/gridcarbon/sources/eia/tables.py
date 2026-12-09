@@ -1,0 +1,61 @@
+"""Hashes of EIA silver and quarantine records (specs/002, design.md "Data contracts").
+
+T6a holds only the two hashes; the Delta and Arrow schemas come with the writers (T7, T8).
+
+Both hashes are SHA-256 over the UTF-8 bytes of a compact JSON text that is pure ASCII
+(`ensure_ascii=True`), so the digest does not depend on platform, locale or Python build.
+Floats are written by `float.__repr__`, the shortest text that reads back as the same
+number. A change to either canonical form would make every stored hash differ: silver would
+count every row as revised (design.md, trade-off "`value_hash` predicate").
+"""
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping
+from typing import Final
+
+_SEPARATORS: Final = (",", ":")
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def canonical_value_json(value: float | None, units: str | None) -> str:
+    """The text `value_hash` covers: the compact JSON array `[value, units]`.
+
+    `value` is a float (so `25278` is written `25278.0`) or `null`; `-0.0` is written `0.0`.
+    Raises `ValueError` for a non-finite value, which silver never holds.
+    """
+    number: float | None = None
+    if value is not None:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("value must be finite")
+        if number == 0.0:
+            number = 0.0
+    return json.dumps([number, units], separators=_SEPARATORS, ensure_ascii=True, allow_nan=False)
+
+
+def value_hash(value: float | None, units: str | None) -> str:
+    """Change detector of a silver row (D-19): SHA-256 hex of `canonical_value_json`.
+
+    It covers every non-key business column and tells NULL from a number. `is_forecast`
+    follows from the key, so it is left out.
+    """
+    return _digest(canonical_value_json(value, units))
+
+
+def canonical_record_json(record: Mapping[str, object]) -> str:
+    """A raw record as compact JSON with sorted keys, the quarantine `record` column.
+
+    `NaN` and `Infinity` are written as Python does rather than refused: an invalid record
+    must reach quarantine, not crash the run.
+    """
+    return json.dumps(record, sort_keys=True, separators=_SEPARATORS, ensure_ascii=True)
+
+
+def record_hash(record: Mapping[str, object]) -> str:
+    """Quarantine key part (with `route`): SHA-256 hex of `canonical_record_json`."""
+    return _digest(canonical_record_json(record))
