@@ -1,7 +1,8 @@
-"""EIA HTTP client, one request: throttle, retry, status and echo checks (specs/002, T5a).
+"""EIA HTTP client: throttle, retry, status and echo checks, and pagination (specs/002, T5a, T5b).
 
-`D-n` refers to `specs/002-eia-ingestion/requirements.md`. Pagination and the envelope are not
-here: `fetch` returns the body bytes of one HTTP 200 response.
+`D-n` refers to `specs/002-eia-ingestion/requirements.md`. `fetch` returns the body bytes of one
+HTTP 200 response; `fetch_chunk` reads every page of a (stream, chunk) through it, so each page
+is throttled, retried and checked for the key.
 
 The key is a query parameter, so every request URL holds it and httpx exceptions can quote that
 URL. It is added to the parameters only inside the send call; URLs are never logged; errors are
@@ -12,6 +13,7 @@ outside any `except` block, so no httpx exception is attached to them.
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import ceil
 
 import httpx
 import structlog
@@ -30,11 +32,16 @@ from gridcarbon.sources.eia.config import (
     BACKOFF_MAX_SECONDS,
     BACKOFF_MIN_SECONDS,
     MAX_ATTEMPTS,
+    MAX_PAGES,
     MIN_REQUEST_INTERVAL_SECONDS,
+    PAGE_LENGTH,
     REQUEST_TIMEOUT_SECONDS,
     RETRY_AFTER_CAP_SECONDS,
 )
-from gridcarbon.sources.eia.requests import Params, data_url
+from gridcarbon.sources.eia.models import EnvelopeError, parse_envelope
+from gridcarbon.sources.eia.planner import Stream
+from gridcarbon.sources.eia.requests import Params, data_url, request_params
+from gridcarbon.windows import TimeWindow
 
 # D-6, D-45: these statuses, timeouts and connection errors are retried; nothing else.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -67,6 +74,22 @@ class EiaError(Exception):
 
 class KeyEchoError(EiaError):
     """A response holds the API key: the run must abort (D-27, AC-17)."""
+
+
+@dataclass(frozen=True)
+class Page:
+    """One HTTP 200 body, exactly as received, and the `offset` it was requested with."""
+
+    offset: int
+    body: bytes
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """All pages of a (stream, chunk), complete: their rows add up to `total` (D-31)."""
+
+    total: int
+    pages: tuple[Page, ...]
 
 
 @dataclass(frozen=True)
@@ -127,6 +150,47 @@ class EiaClient:
                 error_type=attempt.error_type,
             )
         return attempt.body
+
+    def fetch_chunk(
+        self, stream: Stream, window: TimeWindow, *, length: int = PAGE_LENGTH
+    ) -> Chunk:
+        """Every page of `stream` over the chunk `window`, or an `EiaError` (D-9, D-31, FR-4).
+
+        `offset` advances by the rows received. The chunk is complete only if the rows of all
+        pages add up to `total`, which must be the same on every page. EIA's top-level
+        "incomplete return" warning is on every paged response, the last page included, so it
+        is not looked at. Nothing is returned for a chunk that fails.
+        """
+        route = stream.route
+        pages: list[Page] = []
+        collected = 0
+        total: int | None = None
+        while total is None or collected < total:
+            if len(pages) >= MAX_PAGES:
+                raise EiaError("too many pages for one chunk", route=route)
+            body = self.fetch(
+                route, request_params(stream, window, offset=collected, length=length)
+            )
+            try:
+                envelope = parse_envelope(body).response
+            except EnvelopeError as error:
+                raise EiaError(
+                    "invalid response envelope", route=route, error_type=error.error_type
+                ) from None
+            if total is None:
+                total = envelope.total
+                if ceil(total / length) > MAX_PAGES:
+                    raise EiaError("total needs too many pages for one chunk", route=route)
+            elif envelope.total != total:
+                raise EiaError("total changed between pages", route=route)
+            rows = len(envelope.data)
+            if rows == 0 and collected < total:
+                raise EiaError("a page is empty before total is reached", route=route)
+            if collected + rows > total:
+                raise EiaError("more rows than total", route=route)
+            pages.append(Page(offset=collected, body=body))
+            collected += rows
+        return Chunk(total=total, pages=tuple(pages))
 
     def _attempt(self, route: str, params: Params) -> _Attempt:
         self._throttle()

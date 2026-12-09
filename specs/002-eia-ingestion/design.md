@@ -63,6 +63,7 @@ What is **not verified** about EIA (everything else cites a source):
 | Routes and facets | `region-data` (`respondent`, `type`), `fuel-type-data` (`respondent`, `fueltype`), `interchange-data` (`fromba`, `toba`) | D-3, D-10 |
 | Realised / forecast types | `D`, `NG` / `DF` | D-16 |
 | Page length | 5000 | D-9 |
+| Maximum pages per chunk | 50 (design choice, D-48) | — |
 | Minimum interval between request starts | 1 s | D-25 |
 | Attempts; backoff | 5; 1 to 60 s with jitter; `Retry-After` cap 60 s | D-6 |
 | Request timeout | 30 s (design choice; same value as `credentials.py`, line 29) | — |
@@ -458,6 +459,7 @@ Test names are in `tests/unit/test_delta_io_merge.py` unless another file is giv
 | D-45 | Retried transport errors | Added 2026-12-08: `httpx.TimeoutException`, `httpx.NetworkError` and `httpx.RemoteProtocolError` are retried; no other exception is. A server that disconnects without a response is a transient failure, and D-6 says connection errors; httpx reports it as `RemoteProtocolError`, which also covers other protocol violations by the server. | `test_a_timeout_or_connection_error_then_200_succeeds`, `test_exhausted_connection_errors_leak_nothing`, `test_any_other_error_fails_without_a_retry` (`tests/unit/test_eia_client.py`) |
 | D-46 | Redirects | Added 2026-12-08: redirects are never followed, even if the injected `httpx.Client` allows them. The key is a query parameter, so a redirect target that repeats the query would send it to another host. A redirect status fails the request without a retry. | `test_the_request_has_a_timeout_and_follows_no_redirect`, `test_any_other_status_fails_without_a_retry` (`tests/unit/test_eia_client.py`) |
 | D-47 | Retry log | Added 2026-12-08: one warning line per retry, with the route, the attempt, the status code or error class and the wait; never the URL (NFR-4). | `test_retries_are_logged_without_url_or_key` (`tests/unit/test_eia_client.py`) |
+| D-48 | Page cap | Added 2026-12-09: a chunk is at most `MAX_PAGES` (50) pages, 250,000 rows at length 5,000, far above a 7-day chunk. A chunk fails if `ceil(total / length)` is above it (checked on the first page, before any further request), and also if the page counter reaches it before `total` is met (short pages). Without it, a huge `total` would keep the loop running. The value is a design choice, not derived from EIA. | `test_a_total_that_needs_too_many_pages_fails_after_the_first_request`, `test_the_largest_total_within_the_cap_is_accepted`, `test_total_one_page_over_the_cap_fails`, `test_short_pages_cannot_loop_past_the_cap` (`tests/unit/test_eia_pagination.py`) |
 
 ## Related ADRs
 
