@@ -292,8 +292,10 @@ CLI: run_id, settings
      └─ pipeline_runs: running
          └─ for each stream, for each chunk (oldest first):
              1. fetch all pages        (throttle, retry, echo check, envelope, count)
-             2. parse the page bytes   (valid rows, quarantine, collapse duplicates)
-             3. append bronze          (one commit, all pages of the chunk)
+             2. append bronze          (one commit, all pages of the chunk)
+             3. parse the page bytes   (valid rows, quarantine, collapse duplicates)
+             (Amended 2026-12-10: bronze is written before parsing, so an unexpected parser
+             failure keeps the raw pages (evidence for debugging); D-31's order is unchanged.)
              4. MERGE quarantine       (insert-only; skipped if empty)
              5. MERGE silver           (skipped if empty)
              6. MERGE watermarks       (realised streams only; contiguity, retry-with-reread)
