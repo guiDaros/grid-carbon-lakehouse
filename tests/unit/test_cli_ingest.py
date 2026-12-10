@@ -16,11 +16,11 @@ import respx
 from eia_ingest_support import FAKE_KEY, REGION, FakeEia, FakeTime, recorded, table_rows
 from typer.testing import CliRunner, Result
 
+from gridcarbon import cli
 from gridcarbon.cli import app
 from gridcarbon.config import load_settings
 from gridcarbon.ops import pipeline_runs_uri
 from gridcarbon.sources.eia import ingest
-from gridcarbon.sources.eia.client import EiaClient
 
 runner = CliRunner()
 
@@ -33,8 +33,9 @@ def environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("GRIDCARBON_STORAGE_URI", str(tmp_path / "lake"))
     monkeypatch.setenv("EIA_API_KEY", FAKE_KEY)
     time = FakeTime()
+    # `run_ingest` hands its own clock and sleep to the client, so they are replaced there.
     monkeypatch.setattr(
-        ingest, "EiaClient", functools.partial(EiaClient, clock=time.clock, sleep=time.sleep)
+        cli, "run_ingest", functools.partial(ingest.run_ingest, clock=time.clock, sleep=time.sleep)
     )
 
 

@@ -109,6 +109,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
   Checked on 2026-12-04: CISO and ERCO are in the respondent facet list (83 codes).
 - [ ] AC-2: Given the window [00:00, 03:00) run as a backfill, when it is ingested, then the request end is hour 02, periods 00, 01 and 02 are stored, and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
   - Amended 2026-12-04: given the backfill [00:00, 03:00), the request has `start` label 01 and `end` label 03, silver gets `period_start_utc` 00, 01 and 02 (labels 01, 02, 03), and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
+  - Amended 2026-12-10: the label mapping applies to the requested window itself. A backfill's request starts 72 h earlier (D-17), so for a backfill of [00:00, 03:00) the rows of that window carry labels 01 to 03 and period_start_utc 00:00 to 02:00, while the request's start label is 72 h earlier. 'Re-pulled rows unchanged' is shown by a later run over the same hours.
 - [ ] AC-3: Given a fixture for each route, when its boundary periods are checked, then the inclusive `end` in D-5 is confirmed for that route.
   - Amended 2026-12-04: the fixtures confirm for each route that both `start` and `end` are inclusive.
 - [ ] AC-4: Given a response whose `total` exceeds one page, when it is ingested, then every row is stored once; if a page is missing, the run fails.
