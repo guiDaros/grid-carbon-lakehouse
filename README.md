@@ -30,3 +30,5 @@ Known limitations:
 Ideas deliberately left out of scope are listed here.
 - Rebuild silver from bronze.
 - Per-series freshness over silver, to detect series that stop publishing (required in the orchestration spec).
+- Consumption-based carbon intensity, using ENTSO-E cross-border flows (`A11`).
+- Audited coverage override for long upstream outages (until then, a runbook note will describe the manual procedure).

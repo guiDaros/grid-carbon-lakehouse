@@ -1,0 +1,48 @@
+# 003 — ENTSO-E ingestion: Tasks
+
+## PR grouping
+
+Decided 2026-12-10: ten PRs. Task numbers are unchanged; where this differs from "one PR per task" below, this section applies.
+
+| PR | Tasks | Notes |
+|---|---|---|
+| PR1 | T1a + T1b + T1c | Three commits, move-only; spec 002 tests green after each commit |
+| PR2 | T2a + T2b | |
+| PR3 | T3 | |
+| PR4 | T4 | With the HUMAN STEP (recorder run) before merge |
+| PR5 | T5a | |
+| PR6 | T5b | |
+| PR7 | T6a + T6b | |
+| PR8 | T7a + T7b | Two commits; stop for Guilherme's review after T7a |
+| PR9 | T8 | With the HUMAN STEP (real run) before merge |
+| PR10 | T9 | |
+
+> Implement one task at a time, one PR per task. Each task leaves CI green and includes its tests.
+> Tick the box and add the commit hash when done.
+> Tasks are split (a/b/c) to keep a PR under about 400 changed lines, fixtures excluded. The sizes
+> (`~n`, added plus changed lines with tests) are estimates, not verified.
+
+- [ ] T1a (~400, mostly moved): refactor, move-only. `coverage.py` from `sources/eia/planner.py`; `ops.py` imports it, takes `OPS_COMMIT_ATTEMPTS` and imports nothing from `sources/`. Fixes the stale D-41 note in `specs/002-eia-ingestion/design.md`. Tests: spec 002 suites, import lines only. — D-14, FR-16, AC-26 (partial)
+- [ ] T1b (~450, mostly moved): refactor, move-only. `sources/transport.py` (`SourceClient`) from `sources/eia/client.py` and the retry constants of `config.py`; `EiaClient` delegates. Parameters: throttle interval, key parameter, error classes, log names. Tests: spec 002 suites, import lines only; same log events and error class names. — D-14, FR-16, AC-26 (partial)
+- [ ] T1c (~500, mostly moved): refactor, move-only. `quarantine.py` (record, schema, D-51 guard, dedup, `MERGE`), `hashing.py` (replaces `sources/eia/tables.py`), `arrow.py`. Tests: spec 002 unit and integration suites, import lines only. — D-14, FR-16, AC-26
+- [ ] T2a (~300): `sources/entsoe/config.py` and `requests.py`: constants, EIC candidates marked unverified, parameters per dataset without the token, `periodStart` / `periodEnd`. Pure. Unit tests. — FR-1 (partial), D-1, D-2
+- [ ] T2b (~400): `sources/entsoe/planner.py`, pure: regular window over nine pairs, 7-day gap, backfill window, alignment and future `--end`, chunks, `A44` +48 h, clipping of the coverage chunk to `end`. Unit tests. — FR-2, FR-3, FR-4, FR-17, AC-3, AC-4, AC-5, AC-29 (partial), AC-30 (partial)
+- [ ] T3 (~450): `sources/entsoe/client.py` over the shared core with `securityToken`; `documents.py` (`DOCTYPE` refusal, parse, root, no-data classification). 429 retried, honouring `Retry-After` up to 60 s; 400 and 401 not retried; 200 + acknowledgement + 999 is no data, 400 + 999 a failed request. Unit tests: retry and throttle with a fake clock, token echo, redirect, external-entity and amplification probes. — FR-10, NFR-1, NFR-2, NFR-6, AC-21, AC-22, AC-24 (partial), AC-40 (partial)
+- [ ] T4 (~450): `tests/tools/record_entsoe_fixtures.py`: token from `ENTSOE_API_TOKEN` only; every byte checked for it; nothing written on any failure. Small windows for DE-LU, FR, ES x `A75`, `A65`, `A44`, failing on a pair without data; a window that captures mixed resolutions, if any zone has them; a DST window; the 200 / 999 case on purpose; one 400; the size of a 7-day `A75` response; a report of resolutions, curve types, header elements, `DOCTYPE`, paging and compression. `.gitattributes` and `.pre-commit-config.yaml` rules for `tests/fixtures/entsoe/`. Files must stay under `check-added-large-files` (default 500 KB): shorten windows if not. Tests with a fake token and `respx`. — D-15, AC-25
+- [ ] HUMAN STEP (after T4): Guilherme runs the recorder with the real token, runs gitleaks on the files, records the findings in `docs/sources.md` and commits the fixtures. Answers OQ-1 to OQ-4, OQ-7 and OQ-10. Then `design.md` and `requirements.md` are updated with the answers and the silver keys are fixed. T5a and later tasks depend on it. — AC-27 (manual)
+- [ ] T5a (~450): `sources/entsoe/parser.py`, structure: `Period` header, `A01` and `A03` checks, `A03` expansion, interval times, mixed resolutions. Pure. Tests on fixtures and hand-written XML. Needs the HUMAN STEP. — FR-8, FR-9, FR-19 (partial), D-25, AC-8, AC-9, AC-34, AC-35, AC-39 (partial)
+- [ ] T5b (~450): `models.py`, series header (direction, sequence), point validation, duplicates by silver key, quarantine records with their series header, published-point counts. Pure. Tests on fixtures. — FR-11, FR-12, D-19, D-21, AC-12 (partial), AC-17 (partial), AC-36 (partial)
+- [ ] T6a (~300): `sources/entsoe/writers.py`: bronze append and quarantine through the shared module. Unit tests: payload bytes round-trip, no token in `params`, rerun appends bronze only. — FR-6, AC-7
+- [ ] T6b (~400): silver schemas and `MERGE` for the three datasets with the fixed keys and revision metadata. Unit tests: same window twice, revision, negative price, two resolutions at one start. — FR-7, FR-13, NFR-7, AC-15 (partial), AC-16, AC-17
+- [ ] T7a (~600, over the guideline: the write order is reviewed as one): `sources/entsoe/ingest.py`: dataset, zone and chunk order; UTF-8 check, bronze, parse, quarantine, D-51 guard with the `<dataset>/<zone>` label, silver, watermark only for a chunk with data, clipped to `end`; stop at the first technical failure; `pipeline_runs`. `RunError.detail` in `ops.py` (config values only). Tests with `respx` and local tables. — FR-5, FR-12, FR-14, FR-15, D-22, D-23, AC-6, AC-10, AC-11, AC-13, AC-14, AC-18, AC-19, AC-31, AC-36, AC-37, AC-38, AC-39, AC-40
+- [ ] T7b (~400): end-of-run no-data check; `gridcarbon ingest entsoe [--start --end]` in `cli.py` with log context; `CLAUDE.md` "Commands" line. — FR-1, FR-2, FR-18, NFR-4, AC-2, AC-20, AC-32, AC-33
+- [ ] T8 (~350): end-to-end tests on fixtures, local and twice over `az://`; token search over every table and log. — NFR-5, AC-1, AC-15, AC-23, AC-24, AC-26, AC-29, AC-30
+- [ ] HUMAN STEP (in the T8 PR, before merge): real run with the real token: backfill of 1 day, regular run, rerun. Rows per pair, rerun counts, watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`. — AC-28 (manual)
+- [ ] T9 (~250): `docs/sources.md` (ENTSO-E findings, D-26 sources), `docs/design-doc.md` (dataset names, resolution in silver), `docs/runbook.md` (new: manual procedure for a long upstream outage), `README.md` known limitations, AC status table in this file. Note: the one-year range limit (D-26) comes from a secondary source (apis.io rate-limit profile); it is not verified; low risk with 7-day chunks. Record it in `docs/sources.md` as secondary. — D-9, D-20, D-24
+
+**Manual acceptance criteria:** AC-27 (HUMAN STEP after T4) and AC-28 (HUMAN STEP in T8).
+
+## Done when
+- [ ] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks
+- [ ] `ruff`, `mypy --strict`, `pytest` (unit and integration) and gitleaks green
+- [ ] Docs/README/CLAUDE.md commands updated if behaviour changed
