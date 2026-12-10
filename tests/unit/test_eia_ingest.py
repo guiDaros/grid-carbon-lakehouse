@@ -1,7 +1,7 @@
 """EIA run orchestration: stream and chunk order, write order, failures (specs/002, T10a).
 
-FR-1, AC-4, AC-13, AC-14, AC-17, AC-19, AC-27, AC-28; D-25, D-31, D-51. Local tables under
-`tmp_path`, mocked HTTP, fake key, fake clocks, no real sleep.
+FR-1, AC-4, AC-13, AC-14, AC-17, AC-18, AC-19, AC-26, AC-27, AC-28; D-25, D-31, D-51.
+Local tables under `tmp_path`, mocked HTTP, fake key, fake clocks, no real sleep.
 """
 
 import io
@@ -609,6 +609,84 @@ def test_a_failure_to_record_the_failed_run_keeps_the_first_error(
     events = [line["event"] for line in lines(logs)]
     assert events == ["could not record the failed run", "ingest run failed"]
     assert FAKE_KEY not in logs.getvalue()
+
+
+# --- duplicates, nulls and disjoint coverage through the whole run ----------------------------
+
+
+def test_conflicting_duplicates_are_quarantined_and_nulls_reach_silver_as_null(
+    root: str, eia: FakeEia, run: Run
+) -> None:
+    def conflict_and_null(route: str, forecast: bool, number: int, rows: list[Record]) -> None:
+        if route == FUEL:
+            rows[1]["value"] = None
+            rows.append({**rows[0], "value": "999999"})  # same key as rows[0], other value
+
+    eia.mutate = conflict_and_null
+    run(run_id="first")
+
+    quarantined = table_rows(quarantine_uri(root, FUEL))
+    assert [r["reason"] for r in quarantined] == ["conflicting_duplicate"] * 2
+    records = [json.loads(str(r["record"])) for r in quarantined]
+    assert "999999" in {r["value"] for r in records}
+    assert len({r["value"] for r in records}) == 2
+    assert {(r["period"], r["respondent"], r["fueltype"]) for r in records} == {
+        ("2026-02-07T01", "CISO", "NG")
+    }
+    silver = {
+        (r["respondent"], r["fueltype"], r["period_start_utc"]): r["value"]
+        for r in table_rows(silver_uri(root, FUEL))
+    }
+    assert len(silver) == 96 * 4 - 1
+    assert ("CISO", "NG", EFFECTIVE_START) not in silver
+    assert silver[("CISO", "SUN", EFFECTIVE_START)] is None
+    assert [key for key, value in silver.items() if value is None] == [
+        ("CISO", "SUN", EFFECTIVE_START)
+    ]
+    assert run_row(root, "first")["status"] == "succeeded"  # 2 of 385: under D-51
+
+    # Bronze and `pipeline_runs` gain a commit on every run; these tables must not.
+    tables = [silver_uri(root, r) for r in ROUTES]
+    tables += [quarantine_uri(root, FUEL), watermarks_uri(root)]
+    versions = [table_version(uri) for uri in tables]
+
+    run(run_id="second", at=RUN_AT + HOUR)
+
+    assert table_rows(quarantine_uri(root, FUEL)) == quarantined
+    assert [table_version(uri) for uri in tables] == versions
+    assert run_row(root, "second")["status"] == "succeeded"
+
+
+def test_a_disjoint_backfill_writes_the_data_and_leaves_the_watermarks(
+    root: str, settings: Settings, eia: FakeEia, run: Run, logs: io.StringIO
+) -> None:
+    # One hour is missing between the watermark and the backfill's effective start.
+    covered_through = EFFECTIVE_START - 2 * HOUR
+    seed_coverage(root, settings, covered_through)
+    version = table_version(watermarks_uri(root))
+    eia.mutate = one_invalid_row  # one per stream, so each route has a quarantine row
+
+    run()
+
+    for route, quarantined, merged in (
+        (REGION, 2, 383 + 191),  # realised and forecast
+        (FUEL, 1, 383),
+        (INTERCHANGE, 1, 191),
+    ):
+        assert table_rows(bronze_uri(root, route))
+        assert len(table_rows(quarantine_uri(root, route))) == quarantined
+        assert len(table_rows(silver_uri(root, route))) == merged
+    assert coverage(root) == all_pairs(covered_through)
+    assert table_version(watermarks_uri(root)) == version
+    warnings = [line for line in lines(logs) if line["level"] == "warning"]
+    assert {line["event"] for line in warnings} == {"disjoint chunk, coverage watermark unchanged"}
+    assert sorted((line["route"], line["respondent"]) for line in warnings) == sorted(
+        all_pairs(covered_through)
+    )
+    for line in warnings:
+        assert line["covered_through"] == covered_through.isoformat()
+        assert line["chunk_start"] == EFFECTIVE_START.isoformat()
+    assert run_row(root)["status"] == "succeeded"
 
 
 # --- planning: errors before any request ------------------------------------------------------

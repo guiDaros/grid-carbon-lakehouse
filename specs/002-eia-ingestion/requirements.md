@@ -105,52 +105,77 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 
 ## 5. Acceptance criteria
 
-- [ ] AC-1: Given the EIA respondent facet list, when the configured codes are compared with it, then every code is present (manual check).
+- [x] AC-1: Given the EIA respondent facet list, when the configured codes are compared with it, then every code is present (manual check).
   Checked on 2026-12-04: CISO and ERCO are in the respondent facet list (83 codes).
+  Checked by the facet list check above (manual).
 - [x] AC-2: Given the window [00:00, 03:00) run as a backfill, when it is ingested, then the request end is hour 02, periods 00, 01 and 02 are stored, and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
   - Amended 2026-12-04: given the backfill [00:00, 03:00), the request has `start` label 01 and `end` label 03, silver gets `period_start_utc` 00, 01 and 02 (labels 01, 02, 03), and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
   - Amended 2026-12-10: the label mapping applies to the requested window itself. A backfill's request starts 72 h earlier (D-17), so for a backfill of [00:00, 03:00) the rows of that window carry labels 01 to 03 and period_start_utc 00:00 to 02:00, while the request's start label is 72 h earlier. 'Re-pulled rows unchanged' is shown by a later run over the same hours.
-- [ ] AC-3: Given a fixture for each route, when its boundary periods are checked, then the inclusive `end` in D-5 is confirmed for that route.
+- [x] AC-3: Given a fixture for each route, when its boundary periods are checked, then the inclusive `end` in D-5 is confirmed for that route.
   - Amended 2026-12-04: the fixtures confirm for each route that both `start` and `end` are inclusive.
-- [ ] AC-4: Given a response whose `total` exceeds one page, when it is ingested, then every row is stored once; if a page is missing, the run fails.
-- [ ] AC-5: Given the same window and the same responses, when it is ingested twice, then the silver contents are identical.
-- [ ] AC-6: Given a revised value inside the last 72 hours, when the next run ends, then silver has one row for that key, with the new value.
-- [ ] AC-7: Given realised and `DF` rows, when they are ingested, then the flag tells them apart and the `DF` rows leave the realised watermark unchanged.
+  Checked by `test_ac3_start_and_end_are_inclusive_and_nothing_outside_is_returned`, `test_ac3_covers_all_three_routes` (one recorded window).
+- [x] AC-4: Given a response whose `total` exceeds one page, when it is ingested, then every row is stored once; if a page is missing, the run fails.
+  Checked by `test_a_multi_page_response_stores_every_row_once`, `test_a_count_that_does_not_match_total_fails_the_chunk`.
+- [x] AC-5: Given the same window and the same responses, when it is ingested twice, then the silver contents are identical.
+  Checked by `test_rerunning_a_window_changes_nothing_but_bronze_and_runs`, `test_insert_rerun_and_revision`.
+- [x] AC-6: Given a revised value inside the last 72 hours, when the next run ends, then silver has one row for that key, with the new value.
+  Checked by `test_backfill_regular_run_rerun_and_revision`, `test_a_revised_value_updates_exactly_that_row`.
+- [x] AC-7: Given realised and `DF` rows, when they are ingested, then the flag tells them apart and the `DF` rows leave the realised watermark unchanged.
   - Amended 2026-12-04: the flag tells them apart, and the `DF` request writes no watermark and changes none.
-- [ ] AC-8: Given HTTP 429, 500 or 503 followed by 200, when a request is made, then it succeeds after backoff; given HTTP 400, it fails without a retry.
+  Checked by `test_the_flag_tells_forecast_rows_from_realised_ones_in_one_table`, `test_the_forecast_stream_changes_no_watermark`.
+- [x] AC-8: Given HTTP 429, 500 or 503 followed by 200, when a request is made, then it succeeds after backoff; given HTTP 400, it fails without a retry.
   - Amended 2026-12-04: 502, 504, a timeout and a connection error followed by 200 also succeed; after 5 failed attempts the request fails; a `Retry-After` above 60 seconds waits 60.
-- [ ] AC-9: Given a burst of requests, when the throttle is active, then the measured rate stays under the configured limit.
-- [ ] AC-10: Given a fake API key, when a run succeeds or fails, then the key is absent from bronze, logs and exception messages.
-- [ ] AC-11: Given one real response per route, when it is searched for the API key, then the result is recorded in `docs/sources.md` before that route writes to bronze (manual check).
-- [ ] AC-12: Given an invalid record among valid ones, when they are ingested, then it goes to quarantine and the valid ones reach silver.
+  Checked by `test_a_retryable_status_then_200_succeeds`, `test_a_timeout_or_connection_error_then_200_succeeds`, `test_any_other_status_fails_without_a_retry`, `test_five_failed_attempts_fail_the_request`, `test_retry_after_replaces_the_backoff_and_is_capped`.
+- [x] AC-9: Given a burst of requests, when the throttle is active, then the measured rate stays under the configured limit.
+  Checked by `test_a_burst_of_requests_starts_at_most_once_per_second`, `test_retries_are_throttled_too` (fake clock).
+- [x] AC-10: Given a fake API key, when a run succeeds or fails, then the key is absent from bronze, logs and exception messages.
+  Checked by `test_backfill_regular_run_rerun_and_revision`, `test_failed_runs_are_recorded_and_write_no_data`, `test_the_key_is_not_in_what_is_written`, `test_a_transport_error_quoting_the_url_leaks_nothing`.
+- [x] AC-11: Given one real response per route, when it is searched for the API key, then the result is recorded in `docs/sources.md` before that route writes to bronze (manual check).
+  Checked by `docs/sources.md`, "Recorder run (spec 002, T4)" (manual).
+- [x] AC-12: Given an invalid record among valid ones, when they are ingested, then it goes to quarantine and the valid ones reach silver.
   - Amended 2026-12-09: holds for a chunk at or under the D-51 threshold (at most 5% of the records read quarantined).
-- [ ] AC-13: Given realised watermarks, when a regular run is planned, then `end` is now floored to the hour and `start` follows D-29; with no watermark it fails and asks for a backfill (D-29).
+  Checked by `test_an_invalid_record_is_quarantined_and_the_valid_ones_are_kept`, `test_valid_rows_reach_silver_when_one_record_is_quarantined`.
+- [x] AC-13: Given realised watermarks, when a regular run is planned, then `end` is now floored to the hour and `start` follows D-29; with no watermark it fails and asks for a backfill (D-29).
   - Amended 2026-12-04: `start` is the earlier of (the minimum, over configured (route, respondent), of the newest realised watermark, plus 1 hour) and (`end` minus 72 hours); forecast watermarks and an older series next to a newer one in the same pair do not change it; a pair with no realised watermark fails (D-37).
   - Amended 2026-12-04: given `covered_through` per (route, respondent), `start` is the earlier of (the minimum `covered_through` plus 1 hour) and (`end` minus 72 hours); a configured pair with no watermark fails and asks for a backfill (D-37, D-38).
-- [ ] AC-14: Given a gap of more than 7 days, when a regular run is planned, then it fails before any request and writes nothing to bronze, silver or watermarks (D-29).
+  Checked by `test_regular_start_uses_the_minimum_coverage_over_routes_and_respondents`, `test_regular_with_one_pair_missing_fails_and_names_that_pair`, `test_regular_end_is_now_floored_to_the_utc_hour`.
+- [x] AC-14: Given a gap of more than 7 days, when a regular run is planned, then it fails before any request and writes nothing to bronze, silver or watermarks (D-29).
   - Amended 2026-12-04: the gap is `end` minus (the D-37 minimum plus 1 hour); more than 7 days fails and exactly 7 days passes.
   - Amended 2026-12-04: the gap is `end` minus (the minimum `covered_through` plus 1 hour); more than 7 days fails and exactly 7 days passes.
-- [ ] AC-15: Given a regular run, `DF` is a separate request up to `end` plus 72 hours; given a backfill, no `DF` request goes past the window (D-18).
-- [ ] AC-16: Given an `interchange-data` request, it filters by `fromba` only (D-10).
-- [ ] AC-17: Given a response that holds the key raw, URL-encoded or base64, when its chunk is fetched, then the run aborts, nothing from that chunk is written and earlier chunks stay (D-27, D-31).
+  Checked by `test_regular_gap_of_exactly_7_days_is_accepted`, `test_regular_gap_of_7_days_plus_1h_fails_and_asks_for_a_backfill`, `test_a_planning_error_makes_no_request_and_writes_no_data`.
+- [x] AC-15: Given a regular run, `DF` is a separate request up to `end` plus 72 hours; given a backfill, no `DF` request goes past the window (D-18).
+  Checked by `test_forecast_is_a_separate_request_up_to_72_hours_after_a_regular_run`, `test_backfill_forecast_request_stays_within_the_window`.
+- [x] AC-16: Given an `interchange-data` request, it filters by `fromba` only (D-10).
+  Checked by `test_interchange_is_filtered_by_fromba_only`.
+- [x] AC-17: Given a response that holds the key raw, URL-encoded or base64, when its chunk is fetched, then the run aborts, nothing from that chunk is written and earlier chunks stay (D-27, D-31).
   - Amended 2026-12-04: this includes a base64 occurrence embedded in a longer encoded text, at each of the three alignments (D-12).
-- [ ] AC-18: Given null values, exact duplicates and conflicting duplicates, then nulls reach silver as NULL, exact duplicates give one row and conflicting records go to quarantine; running again adds no quarantine rows (D-30).
+  Checked by `test_base64_key_is_found_at_every_alignment`, `test_an_echoed_key_aborts_whatever_the_status`, `test_an_echoed_key_in_chunk_two_keeps_chunk_one_only`.
+- [x] AC-18: Given null values, exact duplicates and conflicting duplicates, then nulls reach silver as NULL, exact duplicates give one row and conflicting records go to quarantine; running again adds no quarantine rows (D-30).
   - Amended 2026-12-09: holds for a chunk at or under the D-51 threshold (at most 5% of the records read quarantined).
-- [ ] AC-19: Given an invalid envelope or a failed page, then nothing from that chunk is written (D-30, D-31).
-- [ ] AC-20: Given a new row, a rerun and then a revision, then `first_seen_at` never changes, and `last_updated_at` and `revision_count` change only on the revision (D-32).
+  Checked by `test_conflicting_duplicates_are_quarantined_and_nulls_reach_silver_as_null`, `test_exact_duplicates_across_pages_collapse`.
+- [x] AC-19: Given an invalid envelope or a failed page, then nothing from that chunk is written (D-30, D-31).
+  Checked by `test_an_invalid_envelope_writes_nothing_from_its_chunk`, `test_a_failed_page_writes_nothing_from_its_chunk`.
+- [x] AC-20: Given a new row, a rerun and then a revision, then `first_seen_at` never changes, and `last_updated_at` and `revision_count` change only on the revision (D-32).
+  Checked by `test_the_same_window_twice_inserts_and_updates_nothing`, `test_a_revised_value_updates_exactly_that_row`.
 - [x] AC-21: Given a newer watermark, when an older value or a concurrent commit arrives, then the watermark does not move backwards and the conflicting write is retried (FR-11).
   - Amended 2026-12-04: given a larger `covered_through`, when an older chunk or a concurrent commit arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
   - Amended 2026-12-09 (D-43): given a larger `covered_through`, when an older chunk or a concurrent `MERGE` arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
   Checked by `test_a_concurrent_newer_value_forces_a_reread_and_is_kept` (`tests/unit/test_ops_watermarks.py`) and `test_two_writers_of_one_watermark_keep_the_newer_value` (`tests/integration/test_ops.py`).
-- [ ] AC-22: Given a successful run and a failed run, then each has one `ops.pipeline_runs` row with its status and no secret (FR-12).
+- [x] AC-22: Given a successful run and a failed run, then each has one `ops.pipeline_runs` row with its status and no secret (FR-12).
+  Checked by `test_a_successful_run_has_one_row`, `test_a_failed_run_has_one_row_without_the_message_or_a_secret`, `test_failed_runs_are_recorded_and_write_no_data`.
 - [x] AC-23: Given the sources under `src/`, when they are searched for `ZoneInfo(`, then there is no match (D-34).
-- [ ] AC-24: Given a response holding a fake key raw, URL-encoded or base64, when the recorder processes it, then it fails and writes nothing (D-35).
-- [ ] AC-25: Given recorded fixtures, `region-data` `NG` at label L equals the sum of `fuel-type-data` at label L for the same respondent (D-36).
+- [x] AC-24: Given a response holding a fake key raw, URL-encoded or base64, when the recorder processes it, then it fails and writes nothing (D-35).
+  Checked by `test_echoed_key_fails_and_writes_nothing`.
+- [x] AC-25: Given recorded fixtures, `region-data` `NG` at label L equals the sum of `fuel-type-data` at label L for the same respondent (D-36).
   - Amended 2026-12-09: EIA publishes each fuel-type value as an integer MWh and rounds NG independently, so equality holds within 1 MWh. For every label L in the fixtures, |NG(L) - sum of fuel types(L)| <= 1 MWh, and for every neighbour hour present in the fixtures, |NG(L) - sum(L±1h)| > 1 MWh; L must be the unique closest match. Observed on the T4 fixtures: differences 0 at 2 of 6 (respondent, hour) pairs and ±1 at 4; neighbour gaps 700 to 1,200 MWh (docs/sources.md).
-- [ ] AC-26: Given a series watermark, when a backfill disjoint ahead of it is ingested, then bronze, silver and quarantine are written, the watermark is unchanged and a warning logs both values; when a contiguous chunk is ingested, the watermark advances; with no watermark, the chunk sets it (D-38).
+  Checked by `test_ac25_ng_equals_the_fuel_type_sum_at_the_same_label`, `test_ac25_fails_when_the_fuel_types_are_one_hour_off` (one recorded window).
+- [x] AC-26: Given a series watermark, when a backfill disjoint ahead of it is ingested, then bronze, silver and quarantine are written, the watermark is unchanged and a warning logs both values; when a contiguous chunk is ingested, the watermark advances; with no watermark, the chunk sets it (D-38).
   - Amended 2026-12-04: "series watermark" means the stream watermark (source, route, respondent). A contiguous chunk advances it to the chunk's effective end minus 1 hour, also when the response has no values, including across the chunks of one run; a chunk whose silver `MERGE` fails does not advance it.
-- [ ] AC-27: Given a backfill whose `--end` is later than now floored to the hour (UTC), when it is planned, then it is rejected with a clear error before any request; an `--end` equal to that hour is accepted (D-39).
-- [ ] AC-28 (D-51): Given a (route, chunk) where more than 5% of the records read are quarantined, when it is ingested, then bronze and quarantine are written, nothing from that chunk reaches silver, the watermark does not advance, and the run fails with an error naming the route and the share; a chunk at exactly 5% succeeds.
+  Checked by `test_a_disjoint_backfill_writes_the_data_and_leaves_the_watermarks`, `test_a_contiguous_chunk_advances`, `test_the_first_chunk_sets_one_watermark_per_respondent`, `test_a_failing_step_stops_the_run_before_every_later_step`, `test_a_chunk_without_values_still_advances`, `test_the_chunks_of_one_run_advance_to_the_end_of_the_window`.
+- [x] AC-27: Given a backfill whose `--end` is later than now floored to the hour (UTC), when it is planned, then it is rejected with a clear error before any request; an `--end` equal to that hour is accepted (D-39).
+  Checked by `test_backfill_end_one_hour_after_the_current_hour_is_rejected`, `test_backfill_end_equal_to_the_current_hour_is_accepted`, `test_a_planning_error_makes_no_request_and_writes_no_data`.
+- [x] AC-28 (D-51): Given a (route, chunk) where more than 5% of the records read are quarantined, when it is ingested, then bronze and quarantine are written, nothing from that chunk reaches silver, the watermark does not advance, and the run fails with an error naming the route and the share; a chunk at exactly 5% succeeds.
+  Checked by `test_the_quarantine_share_guard`, `test_a_share_at_or_under_five_percent_passes`.
 
 ## 6. Open questions
 
@@ -286,6 +311,10 @@ D-38 sets `covered_through` from the chunk's end, not from data. A backfill whos
 - Proposed (not applied): reject a backfill whose `--end` is after the current hour floored (UTC).
 
 - Amended 2026-12-04: the proposal is adopted as D-39.
+
+### OQ-20: open: should the re-pull window be per route?
+
+OQ-20 (2026-12-10): should the re-pull window be per route? Observed interchange publication lag ~2.2 days leaves ~18 h of margin under the 72 h re-pull (docs/sources.md, Real run). Decide with per-series freshness measurements (Chat F / orchestration spec).
 
 ### Blocks implementation
 

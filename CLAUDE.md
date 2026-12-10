@@ -32,7 +32,7 @@ Act as a senior data engineer reviewing and pairing, not an obedient code genera
 - **Idempotency.** Re-running any command for the same time window must produce the same result. Use `MERGE` on natural keys; never blind-append outside bronze.
 - **Bronze is immutable.** Raw payloads are stored exactly as received, plus ingestion metadata. Everything above bronze must be rebuildable from it.
 - **Backfill is first-class.** Every ingest/transform command accepts `--start` / `--end` (UTC, inclusive start, exclusive end).
-- **Single Delta writer.** All Delta writes (bronze, silver, gold, ops) go through `delta-rs` (`deltalake` package). DuckDB and dbt **read** Delta; gold is computed by dbt-duckdb and published with `gridcarbon publish gold`. See ADR-0009.
+- **Single Delta writer.** delta-rs (`deltalake` package) is the only writer, for bronze, silver, gold and ops. DuckDB/dbt **read** Delta for transformations; ingestion may read ops tables with delta-rs. Gold is computed by dbt-duckdb and published with `gridcarbon publish gold`. See ADR-0009.
 - **Storage is a URI.** Code never hardcodes paths. `GRIDCARBON_STORAGE_URI` is a local path locally (normalised to an absolute `file:///` URI) and `az://<container>/<prefix>` for Azurite and prod — never `abfss://`. Only `gridcarbon.storage.table_uri()` builds table paths (layout in `docs/design-doc.md`). See ADR-0011.
 - **Operational metadata** (runs, watermarks, DQ results) lives in Delta tables under `ops/`, in every environment. Postgres exists locally only as Airflow's metadata DB. See ADR-0010.
 - **All timestamps are UTC** (`datetime` must be timezone-aware). Local time only in `dim_time` / presentation.
