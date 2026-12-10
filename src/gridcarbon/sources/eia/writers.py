@@ -1,6 +1,6 @@
-"""Bronze append and quarantine insert-only `MERGE` of EIA ingestion (specs/002, T7).
+"""Bronze append, quarantine and silver `MERGE` of EIA ingestion (specs/002, T7 and T8).
 
-All Delta writes go through `gridcarbon.delta_io` (ADR-0009). Silver comes with T8.
+All Delta writes go through `gridcarbon.delta_io` (ADR-0009).
 `D-n`, `FR-n` and `AC-n` refer to `specs/002-eia-ingestion/requirements.md`; the table
 layouts are in design.md "Data contracts".
 
@@ -9,6 +9,11 @@ layouts are in design.md "Data contracts".
   `params` comes from `requests.request_params`, which never holds the API key.
 - Quarantine: insert-only `MERGE` on (`route`, `record_hash`) after the records are
   deduplicated on that key (D-41), so that a rerun adds nothing (AC-18).
+- Silver: one unpartitioned table per route, `MERGE` on the route's two facet columns plus
+  `period_start_utc` (FR-8, D-22). A new key is inserted with `revision_count` 0 and
+  `first_seen_at` = `last_updated_at` = the run time; a matched row is updated only when its
+  `value_hash` differs (NULL-safe), and then `revision_count` grows by one. An unchanged row
+  is not touched, so a rerun adds no commit (D-32, AC-5, AC-20).
 - `check_quarantine_share` is the pure quarantine-rate guard of D-51. Where it runs in the
   write order (after quarantine, before silver) is the orchestration's job (T10a).
 
@@ -18,7 +23,7 @@ convert `datetime` or `date` (`delta_io` module docstring, D-34).
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
@@ -30,10 +35,17 @@ from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
 from gridcarbon.config import Settings
-from gridcarbon.delta_io import MergeCounts, append, create_if_missing, merge
+from gridcarbon.delta_io import MergeCounts, Update, any_distinct, append, create_if_missing, merge
 from gridcarbon.sources.eia.client import Page
-from gridcarbon.sources.eia.config import PAGE_LENGTH, QUARANTINE_MAX_SHARE
-from gridcarbon.sources.eia.parser import QuarantineRecord
+from gridcarbon.sources.eia.config import (
+    FUEL_TYPE_DATA,
+    INTERCHANGE_DATA,
+    PAGE_LENGTH,
+    QUARANTINE_MAX_SHARE,
+    REGION_DATA,
+    ROUTE_FACETS,
+)
+from gridcarbon.sources.eia.parser import QuarantineRecord, SilverRow
 from gridcarbon.sources.eia.planner import Stream
 from gridcarbon.sources.eia.requests import request_params
 from gridcarbon.storage import Layer, Source, table_uri
@@ -43,6 +55,14 @@ SOURCE_NAME: Final = "eia"
 HTTP_OK: Final = 200
 BRONZE_PARTITION_BY: Final[tuple[str, ...]] = ("ingestion_date",)
 QUARANTINE_KEYS: Final[tuple[str, ...]] = ("route", "record_hash")
+
+PERIOD_COLUMN: Final = "period_start_utc"
+# D-22: one silver table per route.
+SILVER_DATASETS: Final[Mapping[str, str]] = {
+    REGION_DATA: "region_hourly",
+    FUEL_TYPE_DATA: "fuel_type_hourly",
+    INTERCHANGE_DATA: "interchange_hourly",
+}
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _EPOCH_DATE: Final = date(1970, 1, 1)
@@ -309,3 +329,108 @@ def merge_quarantine(
     if not unique:
         return MergeCounts(source_rows=0, inserted=0, updated=0)
     return merge(table, quarantine_table(unique, run_id, quarantined_at), QUARANTINE_KEYS)
+
+
+# --- silver -----------------------------------------------------------------------------
+
+
+def silver_keys(route: str) -> tuple[str, str, str]:
+    """The `MERGE` key of a route's silver table: its two facet columns and the hour."""
+    facets = ROUTE_FACETS[route]
+    return (facets[0], facets[1], PERIOD_COLUMN)
+
+
+def silver_schema(route: str) -> Schema:
+    """Delta schema of a route's silver table (design.md, "Silver").
+
+    Only `region-data` has `is_forecast` (FR-9); the other routes have no forecast.
+    """
+    first, second, period = silver_keys(route)
+    fields = [
+        _string(first),
+        _string(second),
+        DeltaField(period, PrimitiveType("timestamp"), nullable=False),
+        DeltaField("value", PrimitiveType("double"), nullable=True),
+        _string("units", nullable=True),
+    ]
+    if route == REGION_DATA:
+        fields.append(DeltaField("is_forecast", PrimitiveType("boolean"), nullable=False))
+    fields += [
+        _string("value_hash"),
+        DeltaField("first_seen_at", PrimitiveType("timestamp"), nullable=False),
+        DeltaField("last_updated_at", PrimitiveType("timestamp"), nullable=False),
+        DeltaField("revision_count", PrimitiveType("integer"), nullable=False),
+        _string("last_run_id"),
+    ]
+    return Schema(fields)
+
+
+# What a revision changes: the business columns, the change time, the counter and the run.
+# `first_seen_at` and the key never change; `is_forecast` follows from the key.
+_REVISION: Final = Update(
+    {
+        "value": "source.value",
+        "units": "source.units",
+        "value_hash": "source.value_hash",
+        "last_updated_at": "source.last_updated_at",
+        "revision_count": "target.revision_count + 1",
+        "last_run_id": "source.last_run_id",
+    },
+    # The hash covers `value` and `units` and tells NULL from a number (D-19).
+    when=any_distinct("value_hash"),
+)
+
+
+def silver_uri(root: str, route: str) -> str:
+    return table_uri(root, Layer.SILVER, Source.EIA, SILVER_DATASETS[route])
+
+
+def open_silver(root: str, route: str, settings: Settings) -> DeltaTable:
+    """The silver table of `route`, created (unpartitioned) if missing."""
+    return create_if_missing(silver_uri(root, route), silver_schema(route), settings)
+
+
+def silver_table(route: str, rows: Sequence[SilverRow], run_id: str, run_at: datetime) -> Table:
+    """The source of the silver `MERGE`: every row as a new one, so counters start at zero; pure.
+
+    A row that turns out to exist is updated from this source by the `MERGE` (`_REVISION`),
+    which keeps its `first_seen_at`. Raises `ValueError` for a row of another route or a
+    `run_at` that is not timezone-aware UTC.
+    """
+    _aware_utc("run_at", run_at)
+    if any(row.route != route for row in rows):
+        raise ValueError(f"every row must be of route {route}")
+    count = len(rows)
+    columns = [
+        _strings([row.facets[0] for row in rows]),
+        _strings([row.facets[1] for row in rows]),
+        _timestamps([_aware_utc(PERIOD_COLUMN, row.period_start_utc) for row in rows]),
+        Array([row.value for row in rows], DataType.float64()),
+        _strings([row.units for row in rows]),
+    ]
+    if route == REGION_DATA:
+        columns.append(Array([row.is_forecast for row in rows], DataType.bool()))
+    columns += [
+        _strings([row.value_hash for row in rows]),
+        _timestamps([run_at] * count),
+        _timestamps([run_at] * count),
+        Array([0] * count, DataType.int32()),
+        _strings([run_id] * count),
+    ]
+    return _table(silver_schema(route), columns)
+
+
+def merge_silver(
+    table: DeltaTable, route: str, rows: Sequence[SilverRow], run_id: str, run_at: datetime
+) -> MergeCounts:
+    """Upsert `rows` into the silver `table` of `route` (FR-8).
+
+    New keys are inserted; a matched key is updated only if its `value_hash` differs, and
+    keeps `first_seen_at`. `rows` come from one parsed chunk, unique per key (D-40 refuses
+    otherwise). Nothing is written, and no commit added, if `rows` is empty or nothing
+    changed. `run_at` is the time stored in `last_updated_at` of inserts and revisions.
+    """
+    if not rows:
+        return MergeCounts(source_rows=0, inserted=0, updated=0)
+    data = silver_table(route, rows, run_id, run_at)
+    return merge(table, data, silver_keys(route), _REVISION)

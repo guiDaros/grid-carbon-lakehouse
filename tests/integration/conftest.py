@@ -3,6 +3,9 @@
 Start the emulator with `docker compose up -d azurite`. If it is unreachable the whole
 suite is skipped, except when `CI` is set: there it fails, so that a broken service
 container cannot pass as a green job.
+
+The repository's `.env` is never read: settings come from the environment only, so export
+`AZURITE_CONNECTION_STRING` (its value is in `.env.example`).
 """
 
 import os
@@ -23,7 +26,19 @@ _TIMEOUT_SECONDS = 5
 
 
 @pytest.fixture(scope="session", autouse=True)
-def azurite_client() -> Iterator[BlobServiceClient]:
+def without_dotenv(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Run from an empty directory, so that `Settings` finds no `.env`.
+
+    A change of directory rather than of `Settings.model_config`, because spawned writer
+    processes (SQ-3) inherit the first and not the second.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(tmp_path_factory.mktemp("no-dotenv"))
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def azurite_client(without_dotenv: None) -> Iterator[BlobServiceClient]:
     """Blob client for the emulator; autouse, so every test depends on it being reachable."""
     try:
         settings = load_settings()
@@ -32,7 +47,7 @@ def azurite_client() -> Iterator[BlobServiceClient]:
         # endpoint: the tests create and delete containers, never on a real account.
         options = delta_storage_options("az://probe/probe", settings).get_secret_value()
     except ConfigError as error:
-        _fail(str(error))
+        _fail(f"{error}. Integration tests do not read .env: export the variable.")
 
     with BlobServiceClient.from_connection_string(
         connection_string.get_secret_value(),
