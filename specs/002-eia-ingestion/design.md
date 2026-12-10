@@ -80,8 +80,7 @@ mode, requested window (or `None`), effective window and the chunks of each stre
   An `end` later than `floor_hour(now)` is rejected before any request, with an error naming
   `--end` and the latest accepted value (D-39); an equal `end` is accepted.
   Bounds with minutes, seconds or microseconds are rejected (D-23). The check lives in the
-  planner; the docstring of `windows.py` (lines 6–8) says adapters "align", which is now wrong
-  for EIA. Effective window: `[start - 72h, end)`.
+  planner; the docstring of `windows.py` says so. Effective window: `[start - 72h, end)`.
 - Regular (D-29, D-37, D-38): `end = floor_hour(now)`. The input is `covered_through` per
   (route, respondent). If any configured pair has none, fail ("run a backfill").
   `base = min(covered_through)`. If `end - (base + 1h) > 7 days`, fail; exactly 7 days is
@@ -142,15 +141,31 @@ mode, requested window (or `None`), effective window and the chunks of each stre
   (findings lines 266–273).
 - Reads: ingestion may read **ops** tables with delta-rs (ADR-0009 is about a single writer).
   It uses `QueryBuilder` with timestamps cast to `Int64`, the pattern of
-  `tests/integration/spike_support.py`, lines 119–131. This read path is **not verified** for
-  production use until T3b tests it. No timestamp is ever converted by `to_pylist()`: it
+  `tests/integration/spike_support.py`, lines 119–131. Tested in T3b:
+  `test_read_rows_returns_utc_datetimes_dates_and_nulls` (`tests/unit/test_delta_io_merge.py`),
+  `test_read_rows_returns_utc_datetimes_and_dates` (`tests/integration/test_delta_io.py`). No timestamp is ever converted by `to_pylist()`: it
   needs `tzdata` on Windows (findings lines 559–568).
 - Storage options come from `storage.delta_storage_options` (`storage.py`, lines 95–116).
-- Not covered by an existing test (not verified): `is_deltatable`, partitioned tables,
-  insert-only `MERGE`, and `when_matched_update` with an expression such as
-  `target.revision_count + 1`.
+- Tested in T3a and T3b (listed as not verified before them):
+  - `is_deltatable`, through `create_if_missing`:
+    `test_create_if_missing_twice_adds_no_commit` (`tests/unit/test_delta_io.py`),
+    `test_create_if_missing_twice_creates_once_with_the_pinned_protocol`
+    (`tests/integration/test_delta_io.py`).
+  - Partitioned tables, create and append:
+    `test_create_if_missing_creates_the_table_with_pinned_protocol_schema_and_partitions`,
+    `test_append_writes_all_rows_in_one_commit_under_the_partition`
+    (`tests/unit/test_delta_io.py`),
+    `test_partitioned_append_round_trips_and_keeps_the_protocol`
+    (`tests/integration/test_delta_io.py`).
+  - Insert-only `MERGE`: `test_insert_only_rerun_inserts_nothing_and_adds_no_commit`
+    (`tests/unit/test_delta_io_merge.py`), `test_insert_only_merge_rerun_inserts_nothing`
+    (`tests/integration/test_delta_io.py`).
+  - Update with an expression such as `target.revision_count + 1`:
+    `test_changed_value_updates_only_that_row_with_expressions`
+    (`tests/unit/test_delta_io_merge.py`), `test_merge_upserts_once_and_a_rerun_adds_no_commit`
+    (`tests/integration/test_delta_io.py`).
   - Added 2026-12-07: `MERGE` into a partitioned table is not verified. T8 verifies it if silver
-    is partitioned.
+    is partitioned. Silver is unpartitioned, so it stays not verified and no table needs it.
 
 **Logging, CLI and run id**
 
@@ -185,7 +200,7 @@ mode, requested window (or `None`), effective window and the chunks of each stre
 Datasets: bronze `<route>_pages`; silver `region_hourly`, `fuel_type_hourly`,
 `interchange_hourly`; quarantine `<route>`; `<route>` in snake_case (`region_data`,
 `fuel_type_data`, `interchange_data`), as `table_uri` requires (`storage.py`, lines 49–50,
-88–89). `docs/design-doc.md` line 25 still shows `silver/eia/demand_hourly/` as an example.
+88–89).
 
 ### `bronze/eia/<route>_pages` — one row per page, append-only
 
@@ -205,7 +220,9 @@ Datasets: bronze `<route>_pages`; silver `region_hourly`, `fuel_type_hourly`,
 | `ingestion_date` | date32 | NN | Partition column: UTC date of `ingested_at` |
 
 `requested_*` and `effective_*` are ADR-0005's `request_window`. Date partitioning under protocol
-1/2 is not verified.
+1/2 is tested: `test_the_partition_column_is_the_utc_date_and_files_are_partitioned`
+(`tests/unit/test_eia_writers.py`), `test_bronze_round_trip_partition_and_rerun`
+(`tests/integration/test_eia_writers.py`).
 
 ### Silver — one table per route (D-22), unpartitioned
 
@@ -266,8 +283,6 @@ reread and a new evaluation. The `MERGE` also updates only when
 
 Amended 2026-12-07 (D-43): in the paragraph above, "a concurrent commit forces a reread" means
 a concurrent `MERGE`. A stale `MERGE` does not conflict after a plain append.
-
-`docs/design-doc.md` lines 32 and 41 still describe watermarks per series identity (T11).
 
 ### `ops/pipeline_runs` — `MERGE` on `run_id`
 
@@ -365,8 +380,8 @@ leaves the watermark as it is.
 - The `interchange-data` period and sign conventions are not verified (D-10, D-36).
 - Ingestion does not detect series or respondents that stop publishing: coverage advances
   without values. This is per-series freshness over silver, required in the orchestration
-  spec (D-38). A filter that wrongly matches nothing (for example an unverified `fromba`
-  value) would look the same. Two checks mitigate misconfiguration: the recorder fails on a
+  spec (D-38). A filter that wrongly matches nothing (for example a respondent code that EIA
+  stops using) would look the same. Two checks mitigate misconfiguration: the recorder fails on a
   (route, respondent) with zero rows, and the real run after T10b confirms rows in each
   silver table. Runtime outages are covered by per-series freshness (orchestration spec).
 - Data published more than 72 hours late is missed by regular runs, as ADR-0005 accepts
@@ -390,7 +405,7 @@ leaves the watermark as it is.
 | Coverage watermark vs value watermark | No lock on a null last hour or a real outage; fewer moving parts (no per-series or forecast rows) | Ingestion no longer fails on a silent respondent; data published more than 72 h late is missed by regular runs, as ADR-0005 accepts (line 25); a backfill recovers | Coverage (D-38) |
 | Contiguous advance vs plain maximum | A disjoint backfill cannot hide a hole | Extra rule and a read before each write | Contiguous (D-38) |
 | Reject a future backfill `--end` vs clamp or accept | `covered_through` derives from chunk bounds: a future end would mark hours that have not happened as covered and, since the watermark never regresses, hide later gaps | The user must give an `--end` up to the current hour; unpublished recent hours rely on the 72 h re-pull of every regular run | Reject (D-39); `DF` beyond `end` never touches watermarks |
-| Read ops tables with delta-rs vs DuckDB | No DuckDB setup or secret in ingestion; ADR-0009 restricts writers | `CLAUDE.md` wording must change (T11); the `QueryBuilder` read path is not verified until T3b tests it | delta-rs, ops tables only |
+| Read ops tables with delta-rs vs DuckDB | No DuckDB setup or secret in ingestion; ADR-0009 restricts writers | `CLAUDE.md` wording changed in T11; the `QueryBuilder` read path is tested (T3b) | delta-rs, ops tables only |
 
 ## Testing strategy
 

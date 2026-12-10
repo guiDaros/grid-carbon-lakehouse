@@ -16,17 +16,20 @@
 | Revisions | Values are revised after publication → reprocessing window (ADR-0005) |
 
 ### Findings that shape the design
-1. **Max 5,000 rows per JSON response.** The API returns a `warnings` entry ("incomplete return") and a `response.total` count when the limit is hit. ✅
-   → Ingestion must **paginate with `offset`/`length`** until `total` is reached, and/or split the time window into chunks. Treat the "incomplete return" warning as an error if pagination is not complete. (Spec 002.)
+1. **Max 5,000 rows per JSON response.** `response.total` gives the number of matching rows. A `warnings` entry ("incomplete return") comes on every paged response, the last page included, so it does not show that rows are missing: completeness is decided by comparing the collected row count with `total`. ✅
+   → Ingestion must **paginate with `offset`/`length`** until `total` is reached, and/or split the time window into chunks. (Spec 002.)
    → `length` is the number of rows to return (max 5,000 in JSON), `offset` the number of rows to skip 📄 ([API documentation](https://www.eia.gov/opendata/documentation.php), "Pagination"; [FAQ](https://www.eia.gov/opendata/faqs.php), "The Data is Wrong"). Always send an explicit `sort`.
-   → 👁 2026-12-08: the warning also appears when `length` is below `total`, on every page (see "Recorder run (spec 002, T4)").
+   → 👁 2026-12-08: observed with `length=10` (see "Recorder run (spec 002, T4)").
 2. **Several series types share the same endpoint**, identified by `type`: `D` (demand), `DF` (day-ahead demand forecast), `NG` (net generation), `TI` (total interchange). ✅
    → Always request/filter explicitly by `type` (`facets[type][]=...`).
    → **Forecasts (`DF`) have future timestamps** (e.g. `2026-11-20T08` returned on 2026-11-19). Freshness checks and watermarks **must be computed per type**, never from the max timestamp across all types — otherwise forecasts make stale actuals look fresh.
 3. **Rate limits:** about 9,000 requests per hour sustained, bursts below 5 per second; on exceeding, the key gets a temporary ban (seconds to minutes, rarely over an hour). 📄 ([FAQ](https://www.eia.gov/opendata/faqs.php), "API Throttles")
 4. **Historical coverage:** the API starts at 2019-01-01; earlier data is only in downloadable files. 📄 ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), introduction)
 5. **License/attribution:** public domain; cite "Source: U.S. Energy Information Administration" with the publication date. 📄 ([Copyrights and Reuse](https://www.eia.gov/about/copyrights_reuse.php), "Public domain and use of EIA content")
-6. To verify: whether the API's `period` marks the **end** of the hour, as EIA-930 published data does ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Time reporting") ❓ (spec 002)
+6. Whether the API's `period` marks the **end** of the hour, as EIA-930 published data does ([About the EIA-930 data](https://www.eia.gov/electricity/930-content/about.html), "Time reporting"). Silver assumes it does (`period_start_utc` = `period` - 1 h, specs/002 D-28).
+   → ✅ `region-data`, `D`, CISO, 8 hours: tested on 2026-12-04 (`docs/spikes/002-period-convention.md`).
+   → 👁 2026-12-09: `fuel-type-data` agrees with `region-data` `NG` for CISO and ERCO in one window (see "AC-25 on the same fixtures" below).
+   → ❓ `interchange-data`: not verified; assumed hour-ending.
 7. To verify: whether EIA responses echo `api_key`. 👁 2026-12-04: the 10 responses checked did not contain the key; this is limited to those 10 responses. Check each route before storing raw payloads in bronze ❓ (spec 002)
    → 👁 2026-12-08: checked on all three routes, key not found (see "Recorder run (spec 002, T4)").
 8. 👁 2026-12-03: data routes (`region-data`, `retail-sales`) returned HTTP 503 with a valid key; metadata routes return 200. Cause not established; email to EIA support pending.
@@ -94,6 +97,30 @@ Still open:
   label for `fuel-type-data` (D-28, D-36) for these two respondents and this window.
 - Only label 20 has both neighbours: the window holds labels 19 to 21, so L-1h is missing for
   19 and L+1h for 21. The test checks every neighbour that exists.
+
+### Real run (spec 002, T10), 2026-12-10
+
+👁 **Observed for this run and these respondents (CISO and ERCO) only.**
+
+- **Missing interchange hours:** CISO has missing hours for some neighbour pairs: 1,045 rows over
+  96 h, not a multiple of 96. The rows are absent, not null. ERCO has 192 rows, 2 neighbours x 96 h.
+- **Fuel-type mix differs by date:** 9 fuels for CISO and 8 for ERCO in December 2026, against 8 and
+  9 in the January 2025 fixtures.
+- **Publication lag** at 2026-12-10T11Z, from the latest `period_start_utc` in silver:
+
+  | Route | Latest hour, CISO / ERCO | Lag |
+  |---|---|---|
+  | `region-data` | not recorded | about 1 h |
+  | `fuel-type-data` | 2026-12-09T06 / 2026-12-09T04 | about 1.2 days |
+  | `interchange-data` | 2026-12-08T07 / 2026-12-08T05 | about 2.2 days |
+
+  Interchange is within about 18 h of the 72 h re-pull (OQ-20 in specs/002).
+- **Rerun** of the same regular run: 0 rows inserted, 0 updated, no new commits on silver,
+  quarantine or watermarks.
+- **Watermarks:** after the regular run all six were at 2026-12-10T10 (`covered_through` = run
+  hour - 1 h), and they were unchanged after the rerun.
+- **Key:** the search for it over all run logs and reports returned exit 1 (not found), and the
+  report's check of bronze returned `False`.
 
 ## ENTSO-E Transparency Platform (Europe)
 

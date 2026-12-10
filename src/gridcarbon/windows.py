@@ -3,9 +3,9 @@
 A window is the half-open interval `[start, end)`, so adjacent windows neither
 overlap nor leave a gap.
 
-Bounds are not required to fall on an hour or any other boundary. Each source
-adapter aligns a window to its own resolution (EIA hourly, ENTSO-E 15 or 60
-minutes).
+Bounds are not required to fall on an hour or any other boundary here. Each source
+adapter checks a window against its own resolution: EIA rejects a bound that is not
+on an exact UTC hour, without rounding it (specs/002, D-23).
 """
 
 import re

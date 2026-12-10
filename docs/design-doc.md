@@ -21,15 +21,15 @@ Root = `GRIDCARBON_STORAGE_URI` (local path or `az://<container>/<prefix>`). Tab
 ```
 <root>/
 ├── bronze/<source>/<dataset>/        # raw payloads + ingestion metadata, append-only
-│     e.g. bronze/eia/region_data/, bronze/entsoe/actual_load/
+│     e.g. bronze/eia/region_data_pages/, bronze/entsoe/actual_load/
 ├── silver/<source>/<dataset>/        # typed, UTC, deduplicated, MERGE on natural key
-│     e.g. silver/eia/demand_hourly/, silver/entsoe/generation_by_type/
+│     e.g. silver/eia/region_hourly/, silver/entsoe/generation_by_type/
 ├── gold/<model>/                     # published dbt models
 │     e.g. gold/fct_generation_hourly/, gold/dim_region/
 ├── quarantine/<source>/<dataset>/    # records that failed validation
 └── ops/
       ├── pipeline_runs/
-      ├── watermarks/                 # one row per (source, dataset, series identity)
+      ├── watermarks/                 # coverage: one row per (source, route, respondent)
       └── dq_results/
 ```
 
@@ -38,7 +38,8 @@ Naming: `snake_case`; `<source>` ∈ {`eia`, `entsoe`, `openmeteo`}. Partitionin
 ## 5. Time semantics
 - All stored timestamps are UTC, timezone-aware.
 - Windows are half-open `[start, end)`. Each source adapter converts to the source's own convention (e.g. inclusive/exclusive end) — documented in `docs/sources.md`.
-- Watermarks and freshness are tracked **per series identity (see requirements D-10)** (EIA forecasts carry future timestamps).
+- A watermark records **coverage**, not values: one per realised stream (source, route, respondent), holding `covered_through`, the start of the last hour fetched and merged. It advances only over contiguous coverage and never moves backwards. Forecast requests have no watermark, because EIA forecasts carry future timestamps (specs/002, D-38).
+- Coverage does not tell whether a series still publishes. That is per-series freshness over silver, which is not built yet and is required in the orchestration spec.
 
 ## 6. Open items
 - Spike results (spec 001) may amend storage access (ADR-0009/0011).
