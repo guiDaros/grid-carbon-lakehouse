@@ -107,8 +107,9 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 
 - [ ] AC-1: Given the EIA respondent facet list, when the configured codes are compared with it, then every code is present (manual check).
   Checked on 2026-12-04: CISO and ERCO are in the respondent facet list (83 codes).
-- [ ] AC-2: Given the window [00:00, 03:00) run as a backfill, when it is ingested, then the request end is hour 02, periods 00, 01 and 02 are stored, and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
+- [x] AC-2: Given the window [00:00, 03:00) run as a backfill, when it is ingested, then the request end is hour 02, periods 00, 01 and 02 are stored, and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
   - Amended 2026-12-04: given the backfill [00:00, 03:00), the request has `start` label 01 and `end` label 03, silver gets `period_start_utc` 00, 01 and 02 (labels 01, 02, 03), and re-pulled rows from the 72 hours before 00:00 leave silver unchanged when their values have not changed.
+  - Amended 2026-12-10: the label mapping applies to the requested window itself. A backfill's request starts 72 h earlier (D-17), so for a backfill of [00:00, 03:00) the rows of that window carry labels 01 to 03 and period_start_utc 00:00 to 02:00, while the request's start label is 72 h earlier. 'Re-pulled rows unchanged' is shown by a later run over the same hours.
 - [ ] AC-3: Given a fixture for each route, when its boundary periods are checked, then the inclusive `end` in D-5 is confirmed for that route.
   - Amended 2026-12-04: the fixtures confirm for each route that both `start` and `end` are inclusive.
 - [ ] AC-4: Given a response whose `total` exceeds one page, when it is ingested, then every row is stored once; if a page is missing, the run fails.
@@ -137,9 +138,10 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
   - Amended 2026-12-09: holds for a chunk at or under the D-51 threshold (at most 5% of the records read quarantined).
 - [ ] AC-19: Given an invalid envelope or a failed page, then nothing from that chunk is written (D-30, D-31).
 - [ ] AC-20: Given a new row, a rerun and then a revision, then `first_seen_at` never changes, and `last_updated_at` and `revision_count` change only on the revision (D-32).
-- [ ] AC-21: Given a newer watermark, when an older value or a concurrent commit arrives, then the watermark does not move backwards and the conflicting write is retried (FR-11).
+- [x] AC-21: Given a newer watermark, when an older value or a concurrent commit arrives, then the watermark does not move backwards and the conflicting write is retried (FR-11).
   - Amended 2026-12-04: given a larger `covered_through`, when an older chunk or a concurrent commit arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
   - Amended 2026-12-09 (D-43): given a larger `covered_through`, when an older chunk or a concurrent `MERGE` arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
+  Checked by `test_a_concurrent_newer_value_forces_a_reread_and_is_kept` (`tests/unit/test_ops_watermarks.py`) and `test_two_writers_of_one_watermark_keep_the_newer_value` (`tests/integration/test_ops.py`).
 - [ ] AC-22: Given a successful run and a failed run, then each has one `ops.pipeline_runs` row with its status and no secret (FR-12).
 - [x] AC-23: Given the sources under `src/`, when they are searched for `ZoneInfo(`, then there is no match (D-34).
 - [ ] AC-24: Given a response holding a fake key raw, URL-encoded or base64, when the recorder processes it, then it fails and writes nothing (D-35).

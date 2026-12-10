@@ -3,6 +3,7 @@
 All pipeline logic is exposed here; orchestrators only call these commands.
 """
 
+from dataclasses import dataclass
 from typing import Annotated
 from uuid import uuid4
 
@@ -14,6 +15,8 @@ from gridcarbon import __version__
 from gridcarbon.config import ConfigError, Settings, load_settings
 from gridcarbon.logging import configure_logging, run_context
 from gridcarbon.sources import credentials
+from gridcarbon.sources.eia.ingest import error_fields, run_ingest
+from gridcarbon.windows import TimeWindow, WindowError, parse_window
 
 app = typer.Typer(
     name="gridcarbon",
@@ -21,6 +24,16 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+ingest_app = typer.Typer(help="Ingest one source into bronze and silver.", no_args_is_help=True)
+app.add_typer(ingest_app, name="ingest")
+
+
+@dataclass(frozen=True)
+class AppState:
+    """What the app callback hands to the commands through `ctx.obj`."""
+
+    settings: Settings
+    run_id: str
 
 
 def _version_callback(value: bool) -> None:
@@ -30,21 +43,22 @@ def _version_callback(value: bool) -> None:
 
 
 def _start_run(ctx: typer.Context) -> None:
-    """Set up JSON logging, bind a new `run_id` and store the settings in `ctx.obj`."""
+    """Set up JSON logging, bind a new `run_id` and store the `AppState` in `ctx.obj`."""
     # Defaults first, so that a configuration error is also a JSON line with a run_id.
     configure_logging()
-    ctx.with_resource(run_context(run_id=uuid4().hex))
+    run_id = uuid4().hex
+    ctx.with_resource(run_context(run_id=run_id))
     try:
         settings = load_settings()
     except ConfigError as error:
         structlog.stdlib.get_logger(__name__).error("invalid configuration", error=str(error))
         raise typer.Exit(code=1) from None
     configure_logging(level=settings.log_level)
-    ctx.obj = settings
+    ctx.obj = AppState(settings, run_id)
 
 
-def _settings(ctx: typer.Context) -> Settings:
-    if not isinstance(ctx.obj, Settings):
+def _state(ctx: typer.Context) -> AppState:
+    if not isinstance(ctx.obj, AppState):
         raise RuntimeError("settings were not loaded by the app callback")
     return ctx.obj
 
@@ -72,7 +86,7 @@ def check_credentials(ctx: typer.Context) -> None:
 
     Exits 1 if any source fails or has no key configured.
     """
-    settings = _settings(ctx)
+    settings = _state(ctx).settings
     secrets = credentials.configured_secrets(settings)
     log = structlog.stdlib.get_logger(__name__)
     all_ok = True
@@ -89,3 +103,56 @@ def check_credentials(ctx: typer.Context) -> None:
             all_ok = all_ok and result.ok
     if not all_ok:
         raise typer.Exit(code=1)
+
+
+def _requested_window(start: str | None, end: str | None) -> TimeWindow | None:
+    """`None` for a regular run. `--start` and `--end` go together (FR-2)."""
+    if start is None and end is None:
+        return None
+    if start is None or end is None:
+        raise WindowError("--start and --end must be given together, or neither")
+    return parse_window(start, end)
+
+
+@ingest_app.command("eia")
+def ingest_eia(
+    ctx: typer.Context,
+    start: Annotated[
+        str | None,
+        typer.Option(
+            "--start", help="Backfill from this UTC hour, inclusive, e.g. 2026-01-01T00:00Z."
+        ),
+    ] = None,
+    end: Annotated[
+        str | None,
+        typer.Option("--end", help="Backfill up to this UTC hour, exclusive."),
+    ] = None,
+) -> None:
+    """Ingest hourly EIA grid data: a regular run, or a backfill with --start and --end.
+
+    Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
+    """
+    state = _state(ctx)
+    try:
+        with structlog.contextvars.bound_contextvars(source="eia"):
+            requested = _requested_window(start, end)
+            run_ingest(
+                state.settings.require_storage_uri(),
+                state.settings,
+                state.settings.require_eia_api_key(),
+                run_id=state.run_id,
+                requested=requested,
+            )
+    # Everything below `BaseException` too, so that no traceback, which could quote a request
+    # URL with the key, bypasses redaction (NFR-3). `run_ingest` has already marked the run.
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        structlog.stdlib.get_logger(__name__).error("ingest eia interrupted", source="eia")
+        raise typer.Exit(code=130) from None
+    except BaseException as error:
+        # E.g. a pyo3 `PanicException`: only `error_fields` of the error is logged.
+        structlog.stdlib.get_logger(__name__).error(
+            "ingest eia failed", source="eia", **error_fields(error)
+        )
+        raise typer.Exit(code=1) from None
