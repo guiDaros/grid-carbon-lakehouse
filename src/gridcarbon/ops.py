@@ -1,0 +1,398 @@
+"""Operational tables: coverage watermarks and pipeline runs (specs/002, T9a and T9b).
+
+Both are Delta tables under `ops/` (ADR-0010), written by `MERGE` only, so that a concurrent
+write raises a commit conflict and is retried (D-43). `D-n`, `FR-n` and `AC-n` refer to
+`specs/002-eia-ingestion/requirements.md`; the layouts are in design.md "Data contracts".
+
+- `ops/watermarks`: one row per (source, route, respondent) of a realised stream, holding
+  `covered_through`, the start of the last hour fetched and merged (D-38). It records coverage,
+  not values. The rule is `planner.advance`; `advance_watermarks` applies it and must be called
+  only after the chunk's silver `MERGE` succeeded or was skipped for lack of rows. The forecast
+  stream writes nothing.
+- `ops/pipeline_runs`: one row per run, `MERGE` on `run_id` (FR-12, D-33). A run writes it as
+  `running` after planning and again when it ends; a run whose planning failed writes it once.
+
+All timestamps are timezone-aware UTC.
+"""
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Final
+
+import structlog
+from arro3.core import Array, DataType, Table
+from deltalake import DeltaTable, Schema
+from deltalake import Field as DeltaField
+from deltalake.schema import PrimitiveType
+
+from gridcarbon.config import Settings
+from gridcarbon.delta_io import (
+    Update,
+    any_distinct,
+    create_if_missing,
+    merge,
+    read_rows,
+    retry_on_conflict,
+)
+from gridcarbon.sources.eia.config import OPS_COMMIT_ATTEMPTS
+from gridcarbon.sources.eia.planner import (
+    AdvanceOutcome,
+    CoverageAdvance,
+    Mode,
+    Stream,
+    advance,
+)
+from gridcarbon.storage import Layer, delta_storage_options, table_uri
+from gridcarbon.windows import TimeWindow
+
+_log = structlog.get_logger(__name__)
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND: Final = timedelta(microseconds=1)
+_UTC_MICROS: Final = DataType.timestamp("us", tz="UTC")
+
+
+def _string(name: str, *, nullable: bool = False) -> DeltaField:
+    return DeltaField(name, PrimitiveType("string"), nullable=nullable)
+
+
+def _timestamp(name: str, *, nullable: bool = False) -> DeltaField:
+    return DeltaField(name, PrimitiveType("timestamp"), nullable=nullable)
+
+
+WATERMARKS_SCHEMA: Final = Schema(
+    [
+        _string("source"),
+        _string("route"),
+        _string("respondent"),
+        _timestamp("covered_through"),
+        _timestamp("updated_at"),
+        _string("run_id"),
+    ]
+)
+WATERMARK_KEYS: Final[tuple[str, ...]] = ("source", "route", "respondent")
+
+PIPELINE_RUNS_SCHEMA: Final = Schema(
+    [
+        _string("run_id"),
+        _string("source"),
+        _string("command"),
+        _string("mode"),
+        _string("status"),
+        _timestamp("requested_start", nullable=True),
+        _timestamp("requested_end", nullable=True),
+        _timestamp("effective_start", nullable=True),
+        _timestamp("effective_end", nullable=True),
+        _timestamp("started_at"),
+        _timestamp("finished_at", nullable=True),
+        _string("route_counts"),
+        _string("error_summary", nullable=True),
+    ]
+)
+PIPELINE_RUNS_KEYS: Final[tuple[str, ...]] = ("run_id",)
+
+# Second line of defence behind `planner.advance`: the `MERGE` itself only moves forward.
+_FORWARD_ONLY: Final = Update(
+    {
+        "covered_through": "source.covered_through",
+        "updated_at": "source.updated_at",
+        "run_id": "source.run_id",
+    },
+    when="(source.`covered_through` > target.`covered_through`)",
+)
+
+# What the end of a run adds to its row. The rest is set by the first write and kept.
+_RUN_COLUMNS_THAT_CHANGE: Final = (
+    "status",
+    "effective_start",
+    "effective_end",
+    "finished_at",
+    "route_counts",
+    "error_summary",
+)
+_RUN_END: Final = Update(
+    {column: f"source.{column}" for column in _RUN_COLUMNS_THAT_CHANGE},
+    when=any_distinct(*_RUN_COLUMNS_THAT_CHANGE),
+)
+
+
+class RunStatus(StrEnum):
+    """`ops.pipeline_runs.status`."""
+
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class StreamCounts:
+    """Counts of one stream in a run. `rows_fetched` is the sum of `ParsedChunk.rows_read`."""
+
+    chunks: int = 0
+    pages: int = 0
+    rows_fetched: int = 0
+    inserted: int = 0
+    updated: int = 0
+    quarantined: int = 0
+
+
+@dataclass(frozen=True)
+class RunError:
+    """Why a run failed, built so that it cannot carry a URL, a body or an exception message.
+
+    Only the exception class name, the stream, the chunk and the HTTP status are kept (NFR-3).
+    """
+
+    error_type: str
+    stream: Stream | None = None
+    chunk: TimeWindow | None = None
+    status_code: int | None = None
+
+    @classmethod
+    def from_exception(
+        cls, error: BaseException, stream: Stream | None = None, chunk: TimeWindow | None = None
+    ) -> "RunError":
+        """Take the class name and, if it has an integer `status_code`, that; nothing else."""
+        status = getattr(error, "status_code", None)
+        return cls(
+            error_type=type(error).__name__,
+            stream=stream,
+            chunk=chunk,
+            status_code=status if isinstance(status, int) else None,
+        )
+
+    def summary(self) -> str:
+        parts = [f"run failed: {self.error_type}"]
+        if self.stream is not None:
+            parts.append(f"stream {stream_name(self.stream)}")
+        if self.chunk is not None:
+            start, end = self.chunk.start.isoformat(), self.chunk.end.isoformat()
+            parts.append(f"chunk [{start}, {end})")
+        if self.status_code is not None:
+            parts.append(f"status {self.status_code}")
+        return "; ".join(parts)
+
+
+@dataclass(frozen=True)
+class PipelineRun:
+    """One row of `ops.pipeline_runs`, as known at the time of a write.
+
+    `requested` is `None` in a regular run; `effective` is `None` if planning failed.
+    `finished_at` is set exactly when the run has ended, `error` exactly when it failed.
+    """
+
+    run_id: str
+    source: str
+    command: str
+    mode: Mode
+    status: RunStatus
+    started_at: datetime
+    requested: TimeWindow | None = None
+    effective: TimeWindow | None = None
+    finished_at: datetime | None = None
+    route_counts: Mapping[Stream, StreamCounts] = field(default_factory=dict)
+    error: RunError | None = None
+
+    def __post_init__(self) -> None:
+        if (self.finished_at is None) != (self.status is RunStatus.RUNNING):
+            raise ValueError("finished_at is set exactly when the status is not running")
+        if (self.error is None) == (self.status is RunStatus.FAILED):
+            raise ValueError("an error is given exactly when the status is failed")
+        _require_utc("started_at", self.started_at)
+        if self.finished_at is not None:
+            _require_utc("finished_at", self.finished_at)
+
+
+def stream_name(stream: Stream) -> str:
+    """The key of a stream in `route_counts`: the route, with `:forecast` for the `DF` one."""
+    return f"{stream.route}:forecast" if stream.forecast else stream.route
+
+
+def watermarks_uri(root: str) -> str:
+    return table_uri(root, Layer.OPS, None, "watermarks")
+
+
+def pipeline_runs_uri(root: str) -> str:
+    return table_uri(root, Layer.OPS, None, "pipeline_runs")
+
+
+# --- watermarks -------------------------------------------------------------------------
+
+
+def read_coverage(root: str, settings: Settings, source: str) -> dict[tuple[str, str], datetime]:
+    """`covered_through` by (route, respondent) of `source`: the input of `planner.plan`.
+
+    Empty if there is no watermarks table yet; reading never creates it (AC-14).
+    """
+    uri = watermarks_uri(root)
+    options = delta_storage_options(uri, settings).get_secret_value()
+    if not DeltaTable.is_deltatable(uri, storage_options=options):
+        return {}
+    return _coverage(read_rows(create_if_missing(uri, WATERMARKS_SCHEMA, settings)), source)
+
+
+def advance_watermarks(
+    root: str,
+    settings: Settings,
+    *,
+    source: str,
+    stream: Stream,
+    respondents: Sequence[str],
+    chunk: TimeWindow,
+    run_id: str,
+    updated_at: datetime,
+) -> dict[str, CoverageAdvance]:
+    """Apply the coverage-advance rule (D-38) for `chunk` to each respondent of the stream.
+
+    Call it only after the chunk's silver `MERGE` succeeded, or was skipped because the chunk
+    has no rows. Returns what the rule decided for each respondent; empty for the forecast
+    stream, which touches nothing. A watermark that does not advance is not written, so a rerun
+    adds no commit. A disjoint chunk logs a warning.
+
+    The rule is evaluated on the rows of the same table handle that runs the `MERGE`; after a
+    commit conflict the table is reopened, read and evaluated again (D-42, D-43), at most
+    `OPS_COMMIT_ATTEMPTS` times, then `CommitFailedError` propagates.
+    """
+    _require_utc("updated_at", updated_at)
+    if stream.forecast:
+        return {}
+
+    def attempt() -> dict[str, CoverageAdvance]:
+        table = create_if_missing(watermarks_uri(root), WATERMARKS_SCHEMA, settings)
+        coverage = _coverage(read_rows(table), source)
+        decisions = {
+            respondent: advance(chunk, coverage.get((stream.route, respondent)))
+            for respondent in respondents
+        }
+        moved = {
+            respondent: decision.covered_through
+            for respondent, decision in decisions.items()
+            if decision.outcome is AdvanceOutcome.ADVANCED
+        }
+        if moved:
+            data = _watermarks_table(source, stream.route, moved, run_id, updated_at)
+            merge(table, data, WATERMARK_KEYS, _FORWARD_ONLY)
+        return decisions
+
+    decisions = retry_on_conflict(attempt, attempts=OPS_COMMIT_ATTEMPTS)
+    # Logged once, for the attempt that held.
+    for respondent, decision in decisions.items():
+        if decision.outcome is AdvanceOutcome.DISJOINT:
+            _log.warning(
+                "disjoint chunk, coverage watermark unchanged",
+                route=stream.route,
+                respondent=respondent,
+                covered_through=decision.covered_through.isoformat(),
+                chunk_start=chunk.start.isoformat(),
+            )
+    return decisions
+
+
+def _coverage(rows: Sequence[Mapping[str, object]], source: str) -> dict[tuple[str, str], datetime]:
+    coverage: dict[tuple[str, str], datetime] = {}
+    for row in rows:
+        if row["source"] != source:
+            continue
+        covered = row["covered_through"]
+        if not isinstance(covered, datetime):
+            raise TypeError("covered_through is not a datetime")
+        coverage[(str(row["route"]), str(row["respondent"]))] = covered
+    return coverage
+
+
+def _watermarks_table(
+    source: str,
+    route: str,
+    covered: Mapping[str, datetime],
+    run_id: str,
+    updated_at: datetime,
+) -> Table:
+    count = len(covered)
+    return _table(
+        WATERMARKS_SCHEMA,
+        [
+            _strings([source] * count),
+            _strings([route] * count),
+            _strings(list(covered)),
+            _timestamps(list(covered.values())),
+            _timestamps([updated_at] * count),
+            _strings([run_id] * count),
+        ],
+    )
+
+
+# --- pipeline runs ----------------------------------------------------------------------
+
+
+def record_run(root: str, settings: Settings, run: PipelineRun) -> None:
+    """Insert the row of `run.run_id`, or update it with how the run ended (FR-12).
+
+    `source`, `command`, `mode`, `requested` and `started_at` keep the values of the first
+    write. Writing the same state again adds no commit. Commit conflicts, e.g. with another
+    run's row, are retried like those of the watermarks.
+    """
+    data = _pipeline_runs_table(run)
+
+    def attempt() -> None:
+        table = create_if_missing(pipeline_runs_uri(root), PIPELINE_RUNS_SCHEMA, settings)
+        merge(table, data, PIPELINE_RUNS_KEYS, _RUN_END)
+
+    retry_on_conflict(attempt, attempts=OPS_COMMIT_ATTEMPTS)
+
+
+def _pipeline_runs_table(run: PipelineRun) -> Table:
+    counts = json.dumps(
+        {stream_name(stream): asdict(value) for stream, value in run.route_counts.items()},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    requested, effective = run.requested, run.effective
+    return _table(
+        PIPELINE_RUNS_SCHEMA,
+        [
+            _strings([run.run_id]),
+            _strings([run.source]),
+            _strings([run.command]),
+            _strings([run.mode.value]),
+            _strings([run.status.value]),
+            _timestamps([requested.start if requested else None]),
+            _timestamps([requested.end if requested else None]),
+            _timestamps([effective.start if effective else None]),
+            _timestamps([effective.end if effective else None]),
+            _timestamps([run.started_at]),
+            _timestamps([run.finished_at]),
+            _strings([counts]),
+            _strings([run.error.summary() if run.error else None]),
+        ],
+    )
+
+
+# --- Arrow ------------------------------------------------------------------------------
+
+
+def _require_utc(name: str, instant: datetime) -> None:
+    if instant.utcoffset() != timedelta(0):
+        raise ValueError(f"{name} must be a timezone-aware UTC datetime")
+
+
+def _strings(values: Sequence[str | None]) -> Array:
+    return Array(list(values), DataType.string())
+
+
+def _timestamps(values: Sequence[datetime | None]) -> Array:
+    # From integers: arro3 cannot convert `datetime` without `tzdata` on Windows (D-34).
+    micros = [None if value is None else (value - _EPOCH) // _MICROSECOND for value in values]
+    return Array(micros, DataType.int64()).cast(_UTC_MICROS)
+
+
+def _table(schema: Schema, columns: list[Array]) -> Table:
+    """Arrow table in the order, types and nullability of the Delta `schema`."""
+    arrow = schema.to_arrow()
+    fields = [arrow.field(index) for index in range(len(arrow))]
+    return Table.from_arrays(
+        [column.cast(item.type) for column, item in zip(columns, fields, strict=True)],
+        schema=arrow,
+    )
