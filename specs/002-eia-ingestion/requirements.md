@@ -139,6 +139,7 @@ Ingest hourly US grid data from the EIA API v2 into bronze and silver, so that l
 - [ ] AC-20: Given a new row, a rerun and then a revision, then `first_seen_at` never changes, and `last_updated_at` and `revision_count` change only on the revision (D-32).
 - [ ] AC-21: Given a newer watermark, when an older value or a concurrent commit arrives, then the watermark does not move backwards and the conflicting write is retried (FR-11).
   - Amended 2026-12-04: given a larger `covered_through`, when an older chunk or a concurrent commit arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
+  - Amended 2026-12-09 (D-43): given a larger `covered_through`, when an older chunk or a concurrent `MERGE` arrives, then it does not move backwards, and the conflicting write rereads, re-applies the D-38 rule and is retried.
 - [ ] AC-22: Given a successful run and a failed run, then each has one `ops.pipeline_runs` row with its status and no secret (FR-12).
 - [x] AC-23: Given the sources under `src/`, when they are searched for `ZoneInfo(`, then there is no match (D-34).
 - [ ] AC-24: Given a response holding a fake key raw, URL-encoded or base64, when the recorder processes it, then it fails and writes nothing (D-35).
