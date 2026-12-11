@@ -26,6 +26,7 @@ from typing import Final
 import httpx
 from pydantic import SecretStr
 
+from gridcarbon.coverage import Stream
 from gridcarbon.echo import MIN_SECRET_LENGTH, contains_secret
 from gridcarbon.logging import configure_logging
 from gridcarbon.sources.credentials import status_failure
@@ -36,13 +37,7 @@ from gridcarbon.sources.eia.config import (
     RESPONDENTS,
     ROUTE_FACETS,
 )
-from gridcarbon.sources.eia.planner import (
-    FUEL_TYPE,
-    INTERCHANGE,
-    REGION_FORECAST,
-    REGION_REALISED,
-    Stream,
-)
+from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_FORECAST, REGION_REALISED
 from gridcarbon.sources.eia.requests import Params, data_url, request_params
 from gridcarbon.windows import TimeWindow
 

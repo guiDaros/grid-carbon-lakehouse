@@ -35,6 +35,7 @@ from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
 from gridcarbon.config import Settings
+from gridcarbon.coverage import Stream
 from gridcarbon.delta_io import MergeCounts, Update, any_distinct, append, create_if_missing, merge
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.config import (
@@ -46,7 +47,6 @@ from gridcarbon.sources.eia.config import (
     ROUTE_FACETS,
 )
 from gridcarbon.sources.eia.parser import QuarantineRecord, SilverRow
-from gridcarbon.sources.eia.planner import Stream
 from gridcarbon.sources.eia.requests import request_params
 from gridcarbon.storage import Layer, Source, table_uri
 from gridcarbon.windows import TimeWindow

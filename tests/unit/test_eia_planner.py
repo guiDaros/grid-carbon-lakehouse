@@ -5,6 +5,18 @@ from itertools import pairwise
 
 import pytest
 
+from gridcarbon.coverage import (
+    HOUR,
+    AdvanceOutcome,
+    FutureEndError,
+    GapTooLargeError,
+    MisalignedBoundError,
+    MissingCoverageError,
+    Mode,
+    NaiveDatetimeError,
+    advance,
+    floor_hour,
+)
 from gridcarbon.sources.eia.config import (
     CHUNK_SIZE,
     FORECAST_HORIZON,
@@ -16,20 +28,10 @@ from gridcarbon.sources.eia.config import (
     ROUTES,
 )
 from gridcarbon.sources.eia.planner import (
-    HOUR,
     REGION_FORECAST,
     STREAMS,
-    AdvanceOutcome,
-    FutureEndError,
-    GapTooLargeError,
-    MisalignedBoundError,
-    MissingCoverageError,
-    Mode,
-    NaiveDatetimeError,
     Plan,
-    advance,
     chunk,
-    floor_hour,
     plan,
     request_labels,
 )

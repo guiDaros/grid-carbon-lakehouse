@@ -17,6 +17,7 @@ from deltalake import DeltaTable
 from pydantic import SecretStr
 
 from gridcarbon.config import Settings, load_settings
+from gridcarbon.coverage import Stream
 from gridcarbon.delta_io import (
     MergeKeyError,
     SourceSchemaError,
@@ -30,13 +31,7 @@ from gridcarbon.echo import contains_secret
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.config import QUARANTINE_MAX_SHARE
 from gridcarbon.sources.eia.parser import ParsedChunk, QuarantineRecord, parse_chunk
-from gridcarbon.sources.eia.planner import (
-    FUEL_TYPE,
-    INTERCHANGE,
-    REGION_FORECAST,
-    REGION_REALISED,
-    Stream,
-)
+from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_FORECAST, REGION_REALISED
 from gridcarbon.sources.eia.writers import (
     BRONZE_SCHEMA,
     QUARANTINE_KEYS,

@@ -6,7 +6,7 @@ write raises a commit conflict and is retried (D-43). `D-n`, `FR-n` and `AC-n` r
 
 - `ops/watermarks`: one row per (source, route, respondent) of a realised stream, holding
   `covered_through`, the start of the last hour fetched and merged (D-38). It records coverage,
-  not values. The rule is `planner.advance`; `advance_watermarks` applies it and must be called
+  not values. The rule is `coverage.advance`; `advance_watermarks` applies it and must be called
   only after the chunk's silver `MERGE` succeeded or was skipped for lack of rows. The forecast
   stream writes nothing.
 - `ops/pipeline_runs`: one row per run, `MERGE` on `run_id` (FR-12, D-33). A run writes it as
@@ -29,6 +29,13 @@ from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
 from gridcarbon.config import Settings
+from gridcarbon.coverage import (
+    AdvanceOutcome,
+    CoverageAdvance,
+    Mode,
+    Stream,
+    advance,
+)
 from gridcarbon.delta_io import (
     Update,
     any_distinct,
@@ -36,14 +43,6 @@ from gridcarbon.delta_io import (
     merge,
     read_rows,
     retry_on_conflict,
-)
-from gridcarbon.sources.eia.config import OPS_COMMIT_ATTEMPTS
-from gridcarbon.sources.eia.planner import (
-    AdvanceOutcome,
-    CoverageAdvance,
-    Mode,
-    Stream,
-    advance,
 )
 from gridcarbon.storage import Layer, delta_storage_options, table_uri
 from gridcarbon.windows import TimeWindow
@@ -53,6 +52,9 @@ _log = structlog.get_logger(__name__)
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND: Final = timedelta(microseconds=1)
 _UTC_MICROS: Final = DataType.timestamp("us", tz="UTC")
+
+# Design choice: attempts for an ops `MERGE` that hits a Delta commit conflict.
+OPS_COMMIT_ATTEMPTS: Final = 5
 
 
 def _string(name: str, *, nullable: bool = False) -> DeltaField:
@@ -94,7 +96,7 @@ PIPELINE_RUNS_SCHEMA: Final = Schema(
 )
 PIPELINE_RUNS_KEYS: Final[tuple[str, ...]] = ("run_id",)
 
-# Second line of defence behind `planner.advance`: the `MERGE` itself only moves forward.
+# Second line of defence behind `coverage.advance`: the `MERGE` itself only moves forward.
 _FORWARD_ONLY: Final = Update(
     {
         "covered_through": "source.covered_through",

@@ -26,7 +26,7 @@ from gridcarbon.delta_io import (
     retry_on_conflict,
 )
 from gridcarbon.delta_io import read_rows as read_table
-from gridcarbon.sources.eia.config import OPS_COMMIT_ATTEMPTS
+from gridcarbon.ops import OPS_COMMIT_ATTEMPTS
 from gridcarbon.storage import (
     MIN_READER_VERSION,
     MIN_WRITER_VERSION,

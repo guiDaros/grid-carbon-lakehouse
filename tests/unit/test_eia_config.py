@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 
+from gridcarbon import ops
 from gridcarbon.sources.eia import config
 
 
@@ -57,4 +58,4 @@ def test_windows() -> None:
 
 
 def test_ops_commit_attempts() -> None:
-    assert config.OPS_COMMIT_ATTEMPTS == 5
+    assert ops.OPS_COMMIT_ATTEMPTS == 5

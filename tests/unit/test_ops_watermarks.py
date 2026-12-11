@@ -17,19 +17,17 @@ from structlog.testing import capture_logs
 
 from gridcarbon import ops
 from gridcarbon.config import Settings, load_settings
+from gridcarbon.coverage import AdvanceOutcome, CoverageAdvance, Stream
 from gridcarbon.delta_io import read_rows
-from gridcarbon.ops import advance_watermarks, read_coverage, watermarks_uri
+from gridcarbon.ops import OPS_COMMIT_ATTEMPTS, advance_watermarks, read_coverage, watermarks_uri
 from gridcarbon.sources.eia.client import Page
-from gridcarbon.sources.eia.config import OPS_COMMIT_ATTEMPTS, RESPONDENTS, ROUTES
+from gridcarbon.sources.eia.config import RESPONDENTS, ROUTES
 from gridcarbon.sources.eia.parser import parse_chunk
 from gridcarbon.sources.eia.planner import (
     FUEL_TYPE,
     INTERCHANGE,
     REGION_FORECAST,
     REGION_REALISED,
-    AdvanceOutcome,
-    CoverageAdvance,
-    Stream,
     chunk,
     plan,
 )

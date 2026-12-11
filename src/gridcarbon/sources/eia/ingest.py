@@ -35,6 +35,7 @@ import structlog
 from pydantic import SecretStr
 
 from gridcarbon.config import ConfigError, Settings
+from gridcarbon.coverage import Mode, PlanError, Stream
 from gridcarbon.logging import run_context
 from gridcarbon.ops import (
     PipelineRun,
@@ -48,7 +49,7 @@ from gridcarbon.ops import (
 from gridcarbon.sources.eia.client import EiaClient, EiaError
 from gridcarbon.sources.eia.config import PAGE_LENGTH, RESPONDENTS
 from gridcarbon.sources.eia.parser import parse_chunk
-from gridcarbon.sources.eia.planner import Mode, Plan, PlanError, Stream, plan
+from gridcarbon.sources.eia.planner import Plan, plan
 from gridcarbon.sources.eia.writers import (
     SOURCE_NAME,
     QuarantineShareError,

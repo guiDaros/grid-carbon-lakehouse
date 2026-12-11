@@ -26,6 +26,7 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from gridcarbon.coverage import Stream
 from gridcarbon.echo import contains_secret
 from gridcarbon.sources.credentials import status_failure
 from gridcarbon.sources.eia.config import (
@@ -39,7 +40,6 @@ from gridcarbon.sources.eia.config import (
     RETRY_AFTER_CAP_SECONDS,
 )
 from gridcarbon.sources.eia.models import EnvelopeError, parse_envelope
-from gridcarbon.sources.eia.planner import Stream
 from gridcarbon.sources.eia.requests import Params, data_url, request_params
 from gridcarbon.windows import TimeWindow
 
