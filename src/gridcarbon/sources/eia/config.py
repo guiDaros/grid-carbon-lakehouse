@@ -56,7 +56,3 @@ FORECAST_HORIZON: Final = timedelta(hours=72)
 # D-31: largest chunk of a window. D-29: largest gap a regular run accepts.
 CHUNK_SIZE: Final = timedelta(days=7)
 MAX_GAP: Final = timedelta(days=7)
-
-# D-51: largest share of the records read in a (route, chunk) that may be quarantined
-# (invalid records and conflicting duplicates); above it the chunk and the run fail.
-QUARANTINE_MAX_SHARE: Final = 0.05

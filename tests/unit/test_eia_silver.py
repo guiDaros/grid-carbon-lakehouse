@@ -17,11 +17,10 @@ from deltalake import DeltaTable
 
 from gridcarbon.config import Settings, load_settings
 from gridcarbon.delta_io import MergeCounts, MergeKeyError, read_rows
+from gridcarbon.quarantine import check_quarantine_share, merge_quarantine
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.parser import SilverRow, parse_chunk
 from gridcarbon.sources.eia.writers import (
-    check_quarantine_share,
-    merge_quarantine,
     merge_silver,
     open_quarantine,
     open_silver,
