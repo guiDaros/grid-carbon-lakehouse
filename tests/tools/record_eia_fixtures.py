@@ -33,12 +33,12 @@ from gridcarbon.sources.credentials import status_failure
 from gridcarbon.sources.eia.config import (
     MIN_REQUEST_INTERVAL_SECONDS,
     PAGE_LENGTH,
-    REQUEST_TIMEOUT_SECONDS,
     RESPONDENTS,
     ROUTE_FACETS,
 )
 from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_FORECAST, REGION_REALISED
 from gridcarbon.sources.eia.requests import Params, data_url, request_params
+from gridcarbon.sources.transport import REQUEST_TIMEOUT_SECONDS
 from gridcarbon.windows import TimeWindow
 
 FIXTURES_DIR: Final = Path(__file__).resolve().parents[1] / "fixtures" / "eia"

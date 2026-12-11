@@ -49,15 +49,6 @@ MAX_PAGES: Final = 50
 # D-25: minimum interval between request starts, retries included (NFR-1).
 MIN_REQUEST_INTERVAL_SECONDS: Final = 1.0
 
-# D-6: attempts in total; exponential backoff with jitter; numeric `Retry-After` cap.
-MAX_ATTEMPTS: Final = 5
-BACKOFF_MIN_SECONDS: Final = 1.0
-BACKOFF_MAX_SECONDS: Final = 60.0
-RETRY_AFTER_CAP_SECONDS: Final = 60.0
-
-# Design choice; same value as `gridcarbon.sources.credentials.TIMEOUT_SECONDS`.
-REQUEST_TIMEOUT_SECONDS: Final = 30.0
-
 # D-17, D-18: hours re-pulled before a window; `DF` hours requested after a regular run's end.
 REPROCESSING_WINDOW: Final = timedelta(hours=72)
 FORECAST_HORIZON: Final = timedelta(hours=72)

@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from gridcarbon import ops
+from gridcarbon.sources import transport
 from gridcarbon.sources.eia import config
 
 
@@ -40,14 +41,14 @@ def test_http_limits() -> None:
     assert config.PAGE_LENGTH == 5000
     assert config.MAX_PAGES == 50
     assert config.MIN_REQUEST_INTERVAL_SECONDS == 1.0
-    assert config.REQUEST_TIMEOUT_SECONDS == 30.0
+    assert transport.REQUEST_TIMEOUT_SECONDS == 30.0
 
 
 def test_retry_policy() -> None:
-    assert config.MAX_ATTEMPTS == 5
-    assert config.BACKOFF_MIN_SECONDS == 1.0
-    assert config.BACKOFF_MAX_SECONDS == 60.0
-    assert config.RETRY_AFTER_CAP_SECONDS == 60.0
+    assert transport.MAX_ATTEMPTS == 5
+    assert transport.BACKOFF_MIN_SECONDS == 1.0
+    assert transport.BACKOFF_MAX_SECONDS == 60.0
+    assert transport.RETRY_AFTER_CAP_SECONDS == 60.0
 
 
 def test_windows() -> None:
