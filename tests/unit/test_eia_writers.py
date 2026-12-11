@@ -17,6 +17,7 @@ from deltalake import DeltaTable
 from pydantic import SecretStr
 
 from gridcarbon.config import Settings, load_settings
+from gridcarbon.coverage import Stream
 from gridcarbon.delta_io import (
     MergeKeyError,
     SourceSchemaError,
@@ -27,31 +28,28 @@ from gridcarbon.delta_io import (
     read_rows,
 )
 from gridcarbon.echo import contains_secret
-from gridcarbon.sources.eia.client import Page
-from gridcarbon.sources.eia.config import QUARANTINE_MAX_SHARE
-from gridcarbon.sources.eia.parser import ParsedChunk, QuarantineRecord, parse_chunk
-from gridcarbon.sources.eia.planner import (
-    FUEL_TYPE,
-    INTERCHANGE,
-    REGION_FORECAST,
-    REGION_REALISED,
-    Stream,
+from gridcarbon.quarantine import (
+    QUARANTINE_KEYS,
+    QUARANTINE_MAX_SHARE,
+    QUARANTINE_SCHEMA,
+    QuarantineRecord,
+    QuarantineShareError,
+    check_quarantine_share,
+    deduplicate_quarantine,
+    merge_quarantine,
+    quarantine_table,
 )
+from gridcarbon.sources.eia.client import Page
+from gridcarbon.sources.eia.parser import ParsedChunk, parse_chunk
+from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_FORECAST, REGION_REALISED
 from gridcarbon.sources.eia.writers import (
     BRONZE_SCHEMA,
-    QUARANTINE_KEYS,
-    QUARANTINE_SCHEMA,
-    QuarantineShareError,
     RunWindows,
     append_bronze,
     bronze_table,
     bronze_uri,
-    check_quarantine_share,
-    deduplicate_quarantine,
-    merge_quarantine,
     open_bronze,
     open_quarantine,
-    quarantine_table,
     quarantine_uri,
 )
 from gridcarbon.windows import TimeWindow

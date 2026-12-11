@@ -18,6 +18,7 @@ from deltalake import DeltaTable
 
 from gridcarbon import ops
 from gridcarbon.config import Settings, load_settings
+from gridcarbon.coverage import AdvanceOutcome, Mode, Stream
 from gridcarbon.delta_io import create_if_missing, read_rows
 from gridcarbon.ops import (
     WATERMARKS_SCHEMA,
@@ -30,13 +31,7 @@ from gridcarbon.ops import (
     watermarks_uri,
 )
 from gridcarbon.sources.eia.config import RESPONDENTS
-from gridcarbon.sources.eia.planner import (
-    FUEL_TYPE,
-    REGION_REALISED,
-    AdvanceOutcome,
-    Mode,
-    Stream,
-)
+from gridcarbon.sources.eia.planner import FUEL_TYPE, REGION_REALISED
 from gridcarbon.storage import delta_storage_options
 from gridcarbon.windows import TimeWindow
 

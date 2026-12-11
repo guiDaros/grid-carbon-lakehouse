@@ -6,7 +6,7 @@ write raises a commit conflict and is retried (D-43). `D-n`, `FR-n` and `AC-n` r
 
 - `ops/watermarks`: one row per (source, route, respondent) of a realised stream, holding
   `covered_through`, the start of the last hour fetched and merged (D-38). It records coverage,
-  not values. The rule is `planner.advance`; `advance_watermarks` applies it and must be called
+  not values. The rule is `coverage.advance`; `advance_watermarks` applies it and must be called
   only after the chunk's silver `MERGE` succeeded or was skipped for lack of rows. The forecast
   stream writes nothing.
 - `ops/pipeline_runs`: one row per run, `MERGE` on `run_id` (FR-12, D-33). A run writes it as
@@ -18,17 +18,25 @@ All timestamps are timezone-aware UTC.
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Final
 
 import structlog
-from arro3.core import Array, DataType, Table
+from arro3.core import Table
 from deltalake import DeltaTable, Schema
 from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
+from gridcarbon.arrow import strings, table_from, timestamps
 from gridcarbon.config import Settings
+from gridcarbon.coverage import (
+    AdvanceOutcome,
+    CoverageAdvance,
+    Mode,
+    Stream,
+    advance,
+)
 from gridcarbon.delta_io import (
     Update,
     any_distinct,
@@ -37,22 +45,14 @@ from gridcarbon.delta_io import (
     read_rows,
     retry_on_conflict,
 )
-from gridcarbon.sources.eia.config import OPS_COMMIT_ATTEMPTS
-from gridcarbon.sources.eia.planner import (
-    AdvanceOutcome,
-    CoverageAdvance,
-    Mode,
-    Stream,
-    advance,
-)
 from gridcarbon.storage import Layer, delta_storage_options, table_uri
 from gridcarbon.windows import TimeWindow
 
 _log = structlog.get_logger(__name__)
 
-_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-_MICROSECOND: Final = timedelta(microseconds=1)
-_UTC_MICROS: Final = DataType.timestamp("us", tz="UTC")
+
+# Design choice: attempts for an ops `MERGE` that hits a Delta commit conflict.
+OPS_COMMIT_ATTEMPTS: Final = 5
 
 
 def _string(name: str, *, nullable: bool = False) -> DeltaField:
@@ -94,7 +94,7 @@ PIPELINE_RUNS_SCHEMA: Final = Schema(
 )
 PIPELINE_RUNS_KEYS: Final[tuple[str, ...]] = ("run_id",)
 
-# Second line of defence behind `planner.advance`: the `MERGE` itself only moves forward.
+# Second line of defence behind `coverage.advance`: the `MERGE` itself only moves forward.
 _FORWARD_ONLY: Final = Update(
     {
         "covered_through": "source.covered_through",
@@ -311,15 +311,15 @@ def _watermarks_table(
     updated_at: datetime,
 ) -> Table:
     count = len(covered)
-    return _table(
+    return table_from(
         WATERMARKS_SCHEMA,
         [
-            _strings([source] * count),
-            _strings([route] * count),
-            _strings(list(covered)),
-            _timestamps(list(covered.values())),
-            _timestamps([updated_at] * count),
-            _strings([run_id] * count),
+            strings([source] * count),
+            strings([route] * count),
+            strings(list(covered)),
+            timestamps(list(covered.values())),
+            timestamps([updated_at] * count),
+            strings([run_id] * count),
         ],
     )
 
@@ -350,22 +350,22 @@ def _pipeline_runs_table(run: PipelineRun) -> Table:
         sort_keys=True,
     )
     requested, effective = run.requested, run.effective
-    return _table(
+    return table_from(
         PIPELINE_RUNS_SCHEMA,
         [
-            _strings([run.run_id]),
-            _strings([run.source]),
-            _strings([run.command]),
-            _strings([run.mode.value]),
-            _strings([run.status.value]),
-            _timestamps([requested.start if requested else None]),
-            _timestamps([requested.end if requested else None]),
-            _timestamps([effective.start if effective else None]),
-            _timestamps([effective.end if effective else None]),
-            _timestamps([run.started_at]),
-            _timestamps([run.finished_at]),
-            _strings([counts]),
-            _strings([run.error.summary() if run.error else None]),
+            strings([run.run_id]),
+            strings([run.source]),
+            strings([run.command]),
+            strings([run.mode.value]),
+            strings([run.status.value]),
+            timestamps([requested.start if requested else None]),
+            timestamps([requested.end if requested else None]),
+            timestamps([effective.start if effective else None]),
+            timestamps([effective.end if effective else None]),
+            timestamps([run.started_at]),
+            timestamps([run.finished_at]),
+            strings([counts]),
+            strings([run.error.summary() if run.error else None]),
         ],
     )
 
@@ -376,23 +376,3 @@ def _pipeline_runs_table(run: PipelineRun) -> Table:
 def _require_utc(name: str, instant: datetime) -> None:
     if instant.utcoffset() != timedelta(0):
         raise ValueError(f"{name} must be a timezone-aware UTC datetime")
-
-
-def _strings(values: Sequence[str | None]) -> Array:
-    return Array(list(values), DataType.string())
-
-
-def _timestamps(values: Sequence[datetime | None]) -> Array:
-    # From integers: arro3 cannot convert `datetime` without `tzdata` on Windows (D-34).
-    micros = [None if value is None else (value - _EPOCH) // _MICROSECOND for value in values]
-    return Array(micros, DataType.int64()).cast(_UTC_MICROS)
-
-
-def _table(schema: Schema, columns: list[Array]) -> Table:
-    """Arrow table in the order, types and nullability of the Delta `schema`."""
-    arrow = schema.to_arrow()
-    fields = [arrow.field(index) for index in range(len(arrow))]
-    return Table.from_arrays(
-        [column.cast(item.type) for column, item in zip(columns, fields, strict=True)],
-        schema=arrow,
-    )

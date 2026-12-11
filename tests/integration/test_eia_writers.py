@@ -16,6 +16,7 @@ from deltalake import DeltaTable
 
 from gridcarbon.config import Settings
 from gridcarbon.delta_io import SourceSchemaError, TableMismatchError, append, read_rows
+from gridcarbon.quarantine import merge_quarantine
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.parser import parse_chunk
 from gridcarbon.sources.eia.planner import FUEL_TYPE, REGION_REALISED
@@ -25,7 +26,6 @@ from gridcarbon.sources.eia.writers import (
     append_bronze,
     bronze_table,
     bronze_uri,
-    merge_quarantine,
     open_bronze,
     open_quarantine,
     quarantine_uri,

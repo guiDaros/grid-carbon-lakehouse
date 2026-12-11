@@ -49,15 +49,6 @@ MAX_PAGES: Final = 50
 # D-25: minimum interval between request starts, retries included (NFR-1).
 MIN_REQUEST_INTERVAL_SECONDS: Final = 1.0
 
-# D-6: attempts in total; exponential backoff with jitter; numeric `Retry-After` cap.
-MAX_ATTEMPTS: Final = 5
-BACKOFF_MIN_SECONDS: Final = 1.0
-BACKOFF_MAX_SECONDS: Final = 60.0
-RETRY_AFTER_CAP_SECONDS: Final = 60.0
-
-# Design choice; same value as `gridcarbon.sources.credentials.TIMEOUT_SECONDS`.
-REQUEST_TIMEOUT_SECONDS: Final = 30.0
-
 # D-17, D-18: hours re-pulled before a window; `DF` hours requested after a regular run's end.
 REPROCESSING_WINDOW: Final = timedelta(hours=72)
 FORECAST_HORIZON: Final = timedelta(hours=72)
@@ -65,10 +56,3 @@ FORECAST_HORIZON: Final = timedelta(hours=72)
 # D-31: largest chunk of a window. D-29: largest gap a regular run accepts.
 CHUNK_SIZE: Final = timedelta(days=7)
 MAX_GAP: Final = timedelta(days=7)
-
-# Design choice: attempts for an ops `MERGE` that hits a Delta commit conflict.
-OPS_COMMIT_ATTEMPTS: Final = 5
-
-# D-51: largest share of the records read in a (route, chunk) that may be quarantined
-# (invalid records and conflicting duplicates); above it the chunk and the run fail.
-QUARANTINE_MAX_SHARE: Final = 0.05

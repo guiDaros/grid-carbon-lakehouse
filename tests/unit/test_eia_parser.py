@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from gridcarbon.hashing import record_hash, value_hash
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.models import EnvelopeError
 from gridcarbon.sources.eia.parser import ParsedChunk, parse_chunk, period_start_utc
-from gridcarbon.sources.eia.tables import record_hash, value_hash
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "eia"
 UNITS = "megawatthours"
