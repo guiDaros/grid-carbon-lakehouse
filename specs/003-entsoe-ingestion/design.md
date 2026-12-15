@@ -123,6 +123,13 @@ is added at send time.
 
 `curveType` is not sent; the parser handles what the response declares.
 
+**Provisional in code (T2a).** `sources/entsoe/config.py` and `requests.py` mark as provisional,
+not verified: the EIC codes, every `processType`, the domain parameter names of `A75` and `A44`
+(`outBiddingZone_Domain` for `A65` is verified for the Netherlands only), `contract_MarketAgreement.type`,
+the base URL, and whether `periodEnd` is exclusive. `periodEnd` is sent as the chunk's end, unchanged.
+The T4 recorder settles each one (OQ-1, OQ-7); until then the unit tests pin what the code sends, not
+what ENTSO-E accepts.
+
 **Chunk size.** 7 days, as in spec 002: a chunk is the unit of retry, of the guard and of memory
 (at 15 minutes, 672 intervals per series). The documented limit is one year per request (D-26). A regular run's window is at most 7 days, so `A75` and `A65` need
 one chunk per zone; `A44`, with 48 h more, can need two.
@@ -133,7 +140,7 @@ one chunk per zone; `A44`, with 48 h more, can need two.
   `A65` and `A75` cover `[start, end)`; `A44` covers `[start, end + 48h)`.
 - Backfill: `end` later than `floor_hour(now)` or unaligned bounds are rejected before any
   request. Every dataset, `A44` included, covers `[start - 72h, end)`.
-- Coverage: the watermark call gets the chunk clipped to `[chunk.start, min(chunk.end, end))`,
+- Coverage (`coverage_chunk(chunk, end)`; `None` for a chunk at or after `end`): the watermark call gets the chunk clipped to `[chunk.start, min(chunk.end, end))`,
   so `covered_through` is never later than `end - 1h`. A chunk starting at or after `end` makes
   no call. `ops.advance_watermarks` is unchanged. Coverage stays hour-aligned for sub-hourly
   data (D-11).
