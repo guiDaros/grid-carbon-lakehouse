@@ -61,7 +61,8 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy                  # src and tests (paths come from [tool.mypy] `files`)
 uv run pytest                # unit tests only (integration excluded by default)
 docker compose up -d azurite
-# integration tests do not read .env: export AZURITE_CONNECTION_STRING first (value in .env.example)
+# integration tests do not read .env: export AZURITE_CONNECTION_STRING first (value in .env.example, quotes stripped)
+export AZURITE_CONNECTION_STRING=$(grep '^AZURITE_CONNECTION_STRING=' .env.example | cut -d= -f2- | tr -d '"\r')
 uv run pytest -m integration # storage/integration tests against Azurite
 uv run gridcarbon --help
 uv run gridcarbon ingest eia  # regular run (needs EIA_API_KEY, GRIDCARBON_STORAGE_URI); exit 1 on failure

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from gridcarbon.coverage import Stream
 from gridcarbon.sources.eia.config import PAGE_LENGTH
 from gridcarbon.sources.eia.planner import (
     FUEL_TYPE,
@@ -11,7 +12,6 @@ from gridcarbon.sources.eia.planner import (
     REGION_FORECAST,
     REGION_REALISED,
     STREAMS,
-    Stream,
     plan,
 )
 from gridcarbon.sources.eia.requests import Params, data_url, request_params

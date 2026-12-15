@@ -14,6 +14,7 @@ from deltalake import DeltaTable
 
 from gridcarbon import ops
 from gridcarbon.config import Settings, load_settings
+from gridcarbon.coverage import Mode
 from gridcarbon.delta_io import MergeCounts, Update, merge, read_rows
 from gridcarbon.ops import (
     PipelineRun,
@@ -24,7 +25,7 @@ from gridcarbon.ops import (
     record_run,
 )
 from gridcarbon.sources.eia.client import EiaError
-from gridcarbon.sources.eia.planner import REGION_FORECAST, REGION_REALISED, Mode
+from gridcarbon.sources.eia.planner import REGION_FORECAST, REGION_REALISED
 from gridcarbon.windows import TimeWindow
 
 STARTED = datetime(2026, 12, 9, 10, 0, 0, 123456, tzinfo=UTC)

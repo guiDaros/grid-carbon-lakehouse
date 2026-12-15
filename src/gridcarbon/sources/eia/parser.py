@@ -25,10 +25,12 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Final
 
 from pydantic import ValidationError
 
+from gridcarbon.hashing import canonical_record_json, record_hash, value_hash
+from gridcarbon.quarantine import QuarantineRecord, Reason
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.config import FORECAST_TYPE, LABEL_FORMAT, REGION_DATA
 from gridcarbon.sources.eia.models import (
@@ -39,9 +41,6 @@ from gridcarbon.sources.eia.models import (
     Row,
     parse_envelope,
 )
-from gridcarbon.sources.eia.tables import canonical_record_json, record_hash, value_hash
-
-Reason = Literal["invalid_record", "conflicting_duplicate"]
 
 _HOUR: Final = timedelta(hours=1)
 
@@ -66,23 +65,6 @@ class SilverRow:
     def is_forecast(self) -> bool:
         """`type == "DF"` of `region-data` (D-4, D-21, FR-9)."""
         return self.route == REGION_DATA and self.facets[1] == FORECAST_TYPE
-
-
-@dataclass(frozen=True)
-class QuarantineRecord:
-    """A row that must not reach silver. T7 adds `run_id` and `quarantined_at`.
-
-    `detail` holds field names and error types only (never input values), or `None`.
-    `payload_hash` and `page_offset` locate the bronze page the record came from.
-    """
-
-    route: str
-    record_hash: str
-    record: str
-    reason: Reason
-    detail: str | None
-    payload_hash: str
-    page_offset: int
 
 
 @dataclass(frozen=True)

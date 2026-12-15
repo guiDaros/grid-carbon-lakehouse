@@ -11,6 +11,7 @@ recorded fixtures; `facets[fueltype][]` is not verified, as it was never sent (`
 
 from typing import Final
 
+from gridcarbon.coverage import Stream
 from gridcarbon.sources.eia.config import (
     FORECAST_TYPE,
     PAGE_LENGTH,
@@ -19,7 +20,7 @@ from gridcarbon.sources.eia.config import (
     RESPONDENTS,
     ROUTE_FACETS,
 )
-from gridcarbon.sources.eia.planner import Stream, request_labels
+from gridcarbon.sources.eia.planner import request_labels
 from gridcarbon.windows import TimeWindow
 
 Params = tuple[tuple[str, str], ...]

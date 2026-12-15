@@ -14,8 +14,8 @@ layouts are in design.md "Data contracts".
   `first_seen_at` = `last_updated_at` = the run time; a matched row is updated only when its
   `value_hash` differs (NULL-safe), and then `revision_count` grows by one. An unchanged row
   is not touched, so a rerun adds no commit (D-32, AC-5, AC-20).
-- `check_quarantine_share` is the pure quarantine-rate guard of D-51. Where it runs in the
-  write order (after quarantine, before silver) is the orchestration's job (T10a).
+- `quarantine.check_quarantine_share` is the pure quarantine-rate guard of D-51. Where it runs
+  in the write order (after quarantine, before silver) is the orchestration's job (T10a).
 
 Timestamps are timezone-aware UTC. Arrow columns are built from integers, as `arro3` cannot
 convert `datetime` or `date` (`delta_io` module docstring, D-34).
@@ -25,8 +25,7 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
-from fractions import Fraction
+from datetime import date, datetime
 from typing import Final
 
 from arro3.core import Array, DataType, Table
@@ -34,19 +33,20 @@ from deltalake import DeltaTable, Schema
 from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
+from gridcarbon.arrow import aware_utc, longs, strings, table_from, timestamps
 from gridcarbon.config import Settings
+from gridcarbon.coverage import Stream
 from gridcarbon.delta_io import MergeCounts, Update, any_distinct, append, create_if_missing, merge
+from gridcarbon.quarantine import QUARANTINE_SCHEMA
 from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.config import (
     FUEL_TYPE_DATA,
     INTERCHANGE_DATA,
     PAGE_LENGTH,
-    QUARANTINE_MAX_SHARE,
     REGION_DATA,
     ROUTE_FACETS,
 )
-from gridcarbon.sources.eia.parser import QuarantineRecord, SilverRow
-from gridcarbon.sources.eia.planner import Stream
+from gridcarbon.sources.eia.parser import SilverRow
 from gridcarbon.sources.eia.requests import request_params
 from gridcarbon.storage import Layer, Source, table_uri
 from gridcarbon.windows import TimeWindow
@@ -54,7 +54,6 @@ from gridcarbon.windows import TimeWindow
 SOURCE_NAME: Final = "eia"
 HTTP_OK: Final = 200
 BRONZE_PARTITION_BY: Final[tuple[str, ...]] = ("ingestion_date",)
-QUARANTINE_KEYS: Final[tuple[str, ...]] = ("route", "record_hash")
 
 PERIOD_COLUMN: Final = "period_start_utc"
 # D-22: one silver table per route.
@@ -64,10 +63,7 @@ SILVER_DATASETS: Final[Mapping[str, str]] = {
     INTERCHANGE_DATA: "interchange_hourly",
 }
 
-_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _EPOCH_DATE: Final = date(1970, 1, 1)
-_MICROSECOND: Final = timedelta(microseconds=1)
-_UTC_MICROS: Final = DataType.timestamp("us", tz="UTC")
 
 
 def _string(name: str, *, nullable: bool = False) -> DeltaField:
@@ -92,37 +88,6 @@ BRONZE_SCHEMA: Final = Schema(
         DeltaField("ingestion_date", PrimitiveType("date"), nullable=False),
     ]
 )
-
-QUARANTINE_SCHEMA: Final = Schema(
-    [
-        _string("route"),
-        _string("record_hash"),
-        _string("record"),
-        _string("reason"),
-        _string("detail", nullable=True),
-        _string("run_id"),
-        _string("payload_hash"),
-        DeltaField("page_offset", PrimitiveType("long"), nullable=False),
-        DeltaField("quarantined_at", PrimitiveType("timestamp"), nullable=False),
-    ]
-)
-
-
-class QuarantineShareError(Exception):
-    """Too large a share of a chunk was quarantined (D-51, AC-28).
-
-    Holds the route and the counts only, never a record.
-    """
-
-    def __init__(self, route: str, rows_read: int, quarantined: int) -> None:
-        percent = 100 * quarantined / rows_read
-        super().__init__(
-            f"{route}: {quarantined} of {rows_read} records read were quarantined "
-            f"({percent:.1f}%), above the {QUARANTINE_MAX_SHARE:.0%} limit"
-        )
-        self.route = route
-        self.rows_read = rows_read
-        self.quarantined = quarantined
 
 
 @dataclass(frozen=True)
@@ -158,58 +123,7 @@ def open_quarantine(root: str, route: str, settings: Settings) -> DeltaTable:
     return create_if_missing(quarantine_uri(root, route), QUARANTINE_SCHEMA, settings)
 
 
-# --- D-51 guard -------------------------------------------------------------------------
-
-
-def check_quarantine_share(route: str, rows_read: int, quarantined: int) -> None:
-    """Raise `QuarantineShareError` if `quarantined` is above `QUARANTINE_MAX_SHARE` of `rows_read`.
-
-    Pure. `quarantined` is the number of quarantine records the parser returned (invalid
-    records and conflicting duplicates), before the D-41 deduplication. Exactly at the limit
-    passes; zero rows read passes. The comparison is exact (a `Fraction` of the constant's
-    decimal text), because `0.05 * 60` is not exactly 3 in floating point.
-    """
-    if rows_read < 0 or quarantined < 0:
-        raise ValueError("counts must not be negative")
-    if quarantined > Fraction(str(QUARANTINE_MAX_SHARE)) * rows_read:
-        raise QuarantineShareError(route, rows_read, quarantined)
-
-
 # --- bronze -----------------------------------------------------------------------------
-
-
-def _micros(instant: datetime) -> int:
-    return (instant - _EPOCH) // _MICROSECOND
-
-
-def _timestamps(values: Sequence[datetime | None]) -> Array:
-    return Array(
-        [None if value is None else _micros(value) for value in values], DataType.int64()
-    ).cast(_UTC_MICROS)
-
-
-def _strings(values: Sequence[str | None]) -> Array:
-    return Array(list(values), DataType.string())
-
-
-def _longs(values: Sequence[int]) -> Array:
-    return Array(list(values), DataType.int64())
-
-
-def _table(schema: Schema, columns: list[Array]) -> Table:
-    """Arrow table in the order, types and nullability of the Delta `schema`."""
-    arrow = schema.to_arrow()
-    fields = [arrow.field(index) for index in range(len(arrow))]
-    return Table.from_arrays(
-        [column.cast(field.type) for column, field in zip(columns, fields, strict=True)],
-        schema=arrow,
-    )
-
-
-def _aware_utc(name: str, instant: datetime) -> datetime:
-    if instant.tzinfo is None or instant.utcoffset() != timedelta(0):
-        raise ValueError(f"{name} must be a timezone-aware UTC datetime")
-    return instant
 
 
 def bronze_table(
@@ -228,7 +142,7 @@ def bronze_table(
     envelope check has already refused such a body). `length` is the page length the pages
     were requested with. Nothing here receives the API key.
     """
-    _aware_utc("ingested_at", ingested_at)
+    aware_utc("ingested_at", ingested_at)
     count = len(pages)
     params = [
         json.dumps(
@@ -241,22 +155,22 @@ def bronze_table(
     requested = windows.requested
     day = (ingested_at.date() - _EPOCH_DATE).days
     columns = [
-        _strings([SOURCE_NAME] * count),
-        _strings([run_id] * count),
-        _strings([stream.route] * count),
-        _strings(params),
-        _longs([page.offset for page in pages]),
+        strings([SOURCE_NAME] * count),
+        strings([run_id] * count),
+        strings([stream.route] * count),
+        strings(params),
+        longs([page.offset for page in pages]),
         Array([HTTP_OK] * count, DataType.int32()),
-        _strings([page.body.decode("utf-8") for page in pages]),
-        _strings([hashlib.sha256(page.body).hexdigest() for page in pages]),
-        _timestamps([requested.start if requested else None] * count),
-        _timestamps([requested.end if requested else None] * count),
-        _timestamps([windows.effective.start] * count),
-        _timestamps([windows.effective.end] * count),
-        _timestamps([ingested_at] * count),
+        strings([page.body.decode("utf-8") for page in pages]),
+        strings([hashlib.sha256(page.body).hexdigest() for page in pages]),
+        timestamps([requested.start if requested else None] * count),
+        timestamps([requested.end if requested else None] * count),
+        timestamps([windows.effective.start] * count),
+        timestamps([windows.effective.end] * count),
+        timestamps([ingested_at] * count),
         Array([day] * count, DataType.int32()),
     ]
-    return _table(BRONZE_SCHEMA, columns)
+    return table_from(BRONZE_SCHEMA, columns)
 
 
 def append_bronze(
@@ -280,55 +194,6 @@ def append_bronze(
 
 
 # --- quarantine -------------------------------------------------------------------------
-
-
-def deduplicate_quarantine(records: Sequence[QuarantineRecord]) -> list[QuarantineRecord]:
-    """Keep the first record of each (`route`, `record_hash`), in input order (D-41).
-
-    The same invalid record can come from two pages, or twice from one page; `merge`
-    refuses a source that repeats its key (D-40).
-    """
-    first: dict[tuple[str, str], QuarantineRecord] = {}
-    for record in records:
-        first.setdefault((record.route, record.record_hash), record)
-    return list(first.values())
-
-
-def quarantine_table(
-    records: Sequence[QuarantineRecord], run_id: str, quarantined_at: datetime
-) -> Table:
-    """The quarantine rows for `records`, as given (no deduplication); pure."""
-    _aware_utc("quarantined_at", quarantined_at)
-    count = len(records)
-    columns = [
-        _strings([r.route for r in records]),
-        _strings([r.record_hash for r in records]),
-        _strings([r.record for r in records]),
-        _strings([r.reason for r in records]),
-        _strings([r.detail for r in records]),
-        _strings([run_id] * count),
-        _strings([r.payload_hash for r in records]),
-        _longs([r.page_offset for r in records]),
-        _timestamps([quarantined_at] * count),
-    ]
-    return _table(QUARANTINE_SCHEMA, columns)
-
-
-def merge_quarantine(
-    table: DeltaTable,
-    records: Sequence[QuarantineRecord],
-    run_id: str,
-    quarantined_at: datetime,
-) -> MergeCounts:
-    """Insert the records not yet in quarantine; known (`route`, `record_hash`) stay as they are.
-
-    `run_id` and `quarantined_at` are those of the first run that saw a record. Nothing is
-    written, and no commit added, when `records` is empty or all are known.
-    """
-    unique = deduplicate_quarantine(records)
-    if not unique:
-        return MergeCounts(source_rows=0, inserted=0, updated=0)
-    return merge(table, quarantine_table(unique, run_id, quarantined_at), QUARANTINE_KEYS)
 
 
 # --- silver -----------------------------------------------------------------------------
@@ -397,27 +262,27 @@ def silver_table(route: str, rows: Sequence[SilverRow], run_id: str, run_at: dat
     which keeps its `first_seen_at`. Raises `ValueError` for a row of another route or a
     `run_at` that is not timezone-aware UTC.
     """
-    _aware_utc("run_at", run_at)
+    aware_utc("run_at", run_at)
     if any(row.route != route for row in rows):
         raise ValueError(f"every row must be of route {route}")
     count = len(rows)
     columns = [
-        _strings([row.facets[0] for row in rows]),
-        _strings([row.facets[1] for row in rows]),
-        _timestamps([_aware_utc(PERIOD_COLUMN, row.period_start_utc) for row in rows]),
+        strings([row.facets[0] for row in rows]),
+        strings([row.facets[1] for row in rows]),
+        timestamps([aware_utc(PERIOD_COLUMN, row.period_start_utc) for row in rows]),
         Array([row.value for row in rows], DataType.float64()),
-        _strings([row.units for row in rows]),
+        strings([row.units for row in rows]),
     ]
     if route == REGION_DATA:
         columns.append(Array([row.is_forecast for row in rows], DataType.bool()))
     columns += [
-        _strings([row.value_hash for row in rows]),
-        _timestamps([run_at] * count),
-        _timestamps([run_at] * count),
+        strings([row.value_hash for row in rows]),
+        timestamps([run_at] * count),
+        timestamps([run_at] * count),
         Array([0] * count, DataType.int32()),
-        _strings([run_id] * count),
+        strings([run_id] * count),
     ]
-    return _table(silver_schema(route), columns)
+    return table_from(silver_schema(route), columns)
 
 
 def merge_silver(

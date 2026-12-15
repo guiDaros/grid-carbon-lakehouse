@@ -39,7 +39,7 @@ from gridcarbon.delta_io import (
     read_rows,
     retry_on_conflict,
 )
-from gridcarbon.sources.eia.config import OPS_COMMIT_ATTEMPTS
+from gridcarbon.ops import OPS_COMMIT_ATTEMPTS
 from gridcarbon.storage import MIN_WRITER_VERSION, Layer, Source, table_uri
 
 LATER = AT + timedelta(hours=1)

@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import pytest
 
-from gridcarbon.sources.eia.tables import (
+from gridcarbon.hashing import (
     canonical_record_json,
     canonical_value_json,
     record_hash,

@@ -17,11 +17,12 @@ import pytest
 import respx
 from pydantic import SecretStr
 
+from gridcarbon.coverage import Stream
 from gridcarbon.logging import configure_logging
 from gridcarbon.sources.eia.client import Chunk, EiaClient, EiaError, KeyEchoError
 from gridcarbon.sources.eia.config import MAX_PAGES, PAGE_LENGTH
 from gridcarbon.sources.eia.models import EnvelopeError, parse_envelope
-from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_REALISED, Stream
+from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_REALISED
 from gridcarbon.windows import TimeWindow
 
 FAKE_KEY = "fake/eia+key=000000"
