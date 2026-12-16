@@ -22,6 +22,9 @@ dist/
 coverage.xml
 htmlcov/
 
+# --- Raw ENTSO-E recordings: not committed, licence unconfirmed (specs/003 D-27) ---
+tests/fixtures/entsoe-raw/
+
 # --- Local data (lake, DuckDB, Azurite) ---
 data/
 *.duckdb

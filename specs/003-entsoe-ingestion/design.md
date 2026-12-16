@@ -91,7 +91,8 @@ they are. `EiaClient` keeps its public methods and delegates `fetch`.
 | `.../ingest.py` | One run: plan, chunks, write order, counts, end-of-run no-data check. |
 | `src/gridcarbon/ops.py` | `RunError` gains an optional `detail`. It holds only values that come from config (dataset and zone names), never exception, response or user text. No schema change. |
 | `src/gridcarbon/cli.py` | `ingest entsoe [--start] [--end]`, using `require_entsoe_api_token()`. |
-| `tests/tools/record_entsoe_fixtures.py`, `tests/fixtures/entsoe/` | Recorder and recorded bodies. |
+| `tests/tools/record_entsoe_fixtures.py`, `tests/fixtures/entsoe-raw/` | Recorder, and its output: raw bodies, git-ignored and never committed (D-27). |
+| `tests/tools/sanitize_entsoe_fixtures.py`, `tests/fixtures/entsoe/` | Sanitizer and the committed fixtures: the raw bytes with every `<quantity>` and `<price.amount>` text replaced by a deterministic synthetic value in the same format (D-27). Pure, no network, reads only `entsoe-raw/`, refuses a non-empty output folder, re-runs the token echo check on its output, and fails if an original value is left. These are the only measured values in the design (`quantity` for `A75` and `A65`, `price.amount` for `A44`). |
 | `.gitattributes`, `.pre-commit-config.yaml` | Extend the EIA fixture rules (`-text`, no whitespace fixers) to `tests/fixtures/entsoe/`. |
 
 The run loop and failure recording are written again for ENTSO-E rather than shared: the two
@@ -425,11 +426,11 @@ watermarks, publication lag and a token search over logs and bronze go to `docs/
 | OQ-8 | Revisions and publication lag | Real run; the orchestration spec for the long view |
 | OQ-10 | Natural keys | Recorder evidence; keys fixed in this document before the parser task |
 | OQ-12 | XML parser | Proposed here: standard library; confirmed when this design is approved |
-| OQ-13 | Terms of use | Human read, before anything is published |
+| OQ-13 | Terms of use | Fixtures decided (D-27, 2026-12-15): raw responses not committed, synthetic values. Human read before anything is published |
 
 ## Decisions added during implementation
 
-None yet. Numbering continues from D-27. The design choices were approved on 2026-12-10, with the
+D-27 (2026-12-15) is in `requirements.md`: raw ENTSO-E responses are not committed; the committed fixtures are sanitized (see "Components & files"). Tests that need real magnitudes are out of scope for 003. Numbering continues from D-28. The design choices were approved on 2026-12-10, with the
 constraints written into "Components & files".
 
 ## Related ADRs

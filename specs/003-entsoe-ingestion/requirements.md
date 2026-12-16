@@ -61,6 +61,7 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 | D-24 | Long upstream outages | A known limitation only: no coverage override in 003. An audited override is Future; a runbook note will describe the manual procedure. | Decision, 2026-12-10 |
 | D-25 | Invalid `Period` header (OQ-14) | A `Period` without a usable `timeInterval` or `resolution` fails the chunk. | Decision, 2026-12-10 |
 | D-26 | Limits and error codes (OQ-6) | 400 requests per minute. One official page enforces it per user account (token), the other per IP: both are binding. 1 request per second (60 per minute) is far below either. One year per request for generation, load and day-ahead prices (secondary source: apis.io rate-limit profile; not verified; low risk with 7-day chunks). 429 is the rate limit, 401 a missing or invalid token. No data is HTTP 200 + acknowledgement root + code 999; HTTP 400 + code 999 is a failed request (wrong parameters). Documented, not yet observed. Paging, compression and response size are not covered by these sources; the recorder observes them. | Decision, 2026-12-10; ENTSO-E help centre (`transparencyplatform.zendesk.com`): "API Rate Limit Part 1" (article 12783148966036) and the error-code table (article 15727773247124). The range limit comes from a secondary source (apis.io rate-limit profile), not read by the human in official docs. |
+| D-27 | Fixture licence (OQ-13) | Raw ENTSO-E responses are not committed. The recorder writes them to the git-ignored `tests/fixtures/entsoe-raw/`. `tests/tools/sanitize_entsoe_fixtures.py` makes the committed fixtures in `tests/fixtures/entsoe/`: the XML bytes as received, except the text of every `<quantity>` and `<price.amount>`, which becomes a deterministic synthetic value (hash of case, series index and position) in the original format (integer or decimal, sign, number of digits and decimals). Structure, element order, timestamps, resolutions, curve types, positions, domains and header elements are unchanged. Each sanitized file has a `.meta.json` with `"sanitized": true`. Reason: the free re-use status of A75, A65 and A44 is not confirmed from the official list (a secondary source says the 12.1.D day-ahead prices are not on it); revisit before the public dashboard. Tests that need real magnitudes are out of scope for 003. | Decision, 2026-12-15 |
 
 ## 3. Functional requirements
 
@@ -187,6 +188,8 @@ Decided -> D-16 (2026-12-10).
 
 ### OQ-13: terms of use (H)
 What attribution do the current terms require, and may all three datasets be re-used and published (`sources.md`, ENTSO-E finding 6)?
+
+Decided for the fixtures -> D-27 (2026-12-15): raw responses stay out of the repository and the committed fixtures hold synthetic values. The question itself stays open for anything published (the public dashboard).
 
 ### OQ-14: invalid `Period` header (D)
 Decided -> D-25 (2026-12-10).

@@ -1,2 +1,4 @@
 # Recorded EIA bytes: no line-ending conversion (specs/002, D-35).
 tests/fixtures/eia/** -text
+# Recorded ENTSO-E bytes: no line-ending conversion (specs/003, D-15).
+tests/fixtures/entsoe/** -text

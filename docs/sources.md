@@ -146,6 +146,34 @@ Still open:
 7. 👁 2026-12-03: `check-credentials` returned OK with the 30 s timeout (11:56:43Z, 11:57:53Z, 13:04:34Z). With the earlier 10 s timeout, two of four runs timed out.
 8. **Request parameters (note for spec 003):** `periodStart` and `periodEnd` use `yyyyMMddHHmm` in UTC; `curveType` defaults to `A03`, and `A01` is the fixed-block variant; a time interval is mandatory; parameter names are case-sensitive. Source: two Postman examples, read by the human (pasted text).
 
+### ENTSO-E recorder run (spec 003, T4)
+
+**Not yet run.** The human fills this in after running `tests/tools/record_entsoe_fixtures.py`
+with the real token (HUMAN STEP after T4). Each answer cites the case file it comes from in
+`tests/fixtures/entsoe/` (sanitized: numeric values are synthetic, D-27) or to the recorder report; until then the code constants stay marked provisional.
+
+| OQ | Question | Answer | Evidence (case) |
+|---|---|---|---|
+| OQ-1 | Do the three EIC codes and the domain parameters of `A75`, `A65`, `A44` return real data for DE-LU, FR, ES? Which domain elements does each response carry? | _pending_ | the nine `<dataset>_<zone>` cases |
+| OQ-2 | Which resolutions and curve types appear per dataset and zone? Is `A44` 15-minute? Does any response mix resolutions? Do `A03` periods omit points? | _pending_ | all data cases, `mtu_change_candidate_*` |
+| OQ-3 | What are the status, root, reason code and text of the no-data answer (a 2017 query for DE-LU, HTTP 200 + 999 expected) and of the invalid-parameter answer (HTTP 400 + 999 expected)? | _pending_ | `no_data_*`, `bad_request_*` |
+| OQ-4 | Does any response, including the acknowledgements, echo the token? (The recorder fails and writes nothing if so.) | _pending_ | every response |
+| OQ-6 | Paging, compression (`Content-Type`, `Content-Encoding`) and size, including a 7-day `A75` response (reported, not stored) | _pending_ | `*.meta.json`, size probe line |
+| OQ-7 | Is every timestamp UTC, also on the 2026-10-25 clock change (25-hour local day)? Is a response clipped to the requested period or does it cover whole days? Does `periodEnd` behave as exclusive? Do future hours come back for `A44`? | _pending_ | `dst_*`, `day_ahead_price_de_lu_with_tomorrow` |
+| OQ-10 | Which series fields identify a series: the direction of `A75` (in or out domain) and the discriminators of `A44` (auction, contract type, currency, sequence)? | _pending_ | series field lines of the report |
+| OQ-13 | Licence and attribution (below) | Fixtures decided 2026-12-15 (D-27): raw responses are not committed; committed fixtures hold synthetic numeric values. Re-use for publication still open | — |
+
+**OQ-13 (licence), fixtures decided 2026-12-15 (specs/003 D-27); publication still open.** The free
+re-use status of A75, A65 and A44 is not confirmed from the official list of data available for free
+re-use (a secondary source says the 12.1.D day-ahead prices are not on it). So, conservatively, raw
+responses are not committed: the recorder writes them to the git-ignored `tests/fixtures/entsoe-raw/`,
+and `tests/tools/sanitize_entsoe_fixtures.py` makes the committed `tests/fixtures/entsoe/` with
+every `<quantity>` and `<price.amount>` replaced by a synthetic value in the same format. Structure,
+timestamps, resolutions, curve types, positions, domains and header elements are as received.
+Before anything is published (the public dashboard), read and cite here ENTSO-E's current terms of
+use and its list, check the three datasets, and record the attribution that results. The 2018 terms
+in finding 6 above are not enough.
+
 ## Open-Meteo (weather)
 
 | Item | Notes |
