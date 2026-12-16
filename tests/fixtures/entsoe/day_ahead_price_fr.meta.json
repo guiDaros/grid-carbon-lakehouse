@@ -1,0 +1,36 @@
+{
+  "case": "day_ahead_price_fr",
+  "expect": "data",
+  "dataset": "day_ahead_price",
+  "zone": "FR",
+  "params": [
+    [
+      "documentType",
+      "A44"
+    ],
+    [
+      "in_Domain",
+      "10YFR-RTE------C"
+    ],
+    [
+      "out_Domain",
+      "10YFR-RTE------C"
+    ],
+    [
+      "contract_MarketAgreement.type",
+      "A01"
+    ],
+    [
+      "periodStart",
+      "202612150000"
+    ],
+    [
+      "periodEnd",
+      "202612160000"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "text/xml",
+  "content_encoding": "gzip",
+  "sanitized": true
+}

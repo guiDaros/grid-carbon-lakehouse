@@ -1,7 +1,11 @@
 """ENTSO-E body classification (specs/003, T3): pure, hand-built bodies.
 
-The acknowledgement shape is documented, not yet observed (D-26, OQ-3); the T4 recorder settles it.
+The acknowledgement shape was observed by the T4 recorder on 2026-12-16 (D-30): the two recorded
+acknowledgements are classified below. The deliberate "bad request" came back as HTTP 200 + 999,
+the same shape as no data, so it classifies as no data too.
 """
+
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +16,25 @@ from gridcarbon.sources.entsoe.documents import (
     Kind,
     classify,
 )
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "entsoe"
+
+
+@pytest.mark.parametrize(
+    "case", ["no_data_actual_load_de_lu_2017", "bad_request_actual_load_invalid_domain"]
+)
+def test_the_recorded_acknowledgements_are_no_data(case: str) -> None:
+    body = (FIXTURES / f"{case}.xml").read_bytes()
+
+    assert classify(body) == Document(Kind.NO_DATA, ACKNOWLEDGEMENT_ROOT)
+
+
+@pytest.mark.parametrize("case", ["actual_load_de_lu", "day_ahead_price_fr"])
+def test_a_recorded_data_document_is_data_with_its_root(case: str) -> None:
+    document = classify((FIXTURES / f"{case}.xml").read_bytes())
+
+    assert document.kind is Kind.DATA
+    assert document.root in {"GL_MarketDocument", "Publication_MarketDocument"}
 
 
 def acknowledgement(*codes: str, namespace: str = "") -> bytes:

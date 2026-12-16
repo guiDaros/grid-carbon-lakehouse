@@ -24,10 +24,12 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 **Known limitations**
 - An hour published again at a different resolution keeps both versions in silver, because `resolution` is part of the key (D-9).
 - A chunk with no data never advances a watermark (D-17), so a real upstream outage of 7 days or more that covers a whole chunk cannot be crossed: later chunks are disjoint, and regular runs fail on the 7-day gap. 003 has no override (D-24); a runbook note will describe the manual procedure.
+- A wrong EIC code is HTTP 200 + 999, the same as no data (D-30). Only a regular run notices (end-of-run check); a backfill with a wrong code writes nothing and succeeds. *(Added 2026-12-16.)*
 - The integrity checks (D-18) cannot see a missing `TimeSeries` or `Period`, or points an `A03` response should have had but left out.
 
 **Requirement on the gold spec**
 - When an hour exists in more than one resolution, gold shall use the finest resolution that fully covers the hour (D-20).
+- DE-LU day-ahead prices have two sequences for every interval, with different values (D-33). Gold shall choose one on purpose and say which. *(Added 2026-12-16; which one is open.)*
 
 ## 2. Decisions
 
@@ -44,7 +46,7 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 | D-7 | Gap and future end | A regular run with a gap of more than 7 days fails and asks for a backfill. A backfill with a future `--end` is rejected. | Decision, 2026-12-10; 002 D-29, D-39 |
 | D-8 | Concurrency | One run per process; concurrent runs are not supported. | Decision, 2026-12-10; 002 D-7 |
 | D-9 | Resolution | Silver keeps the native resolution: `period_start_utc` plus a `resolution` column (`PT15M`, `PT30M`, `PT60M`) that is part of the key. Hourly aggregation happens in gold (dbt), not in silver. This amends the project brief, which normalises resolution in silver. | Decision, 2026-12-10 |
-| D-10 | Curve type | Curve type `A03` is expanded to explicit intervals (forward-fill) in silver, never beyond the declared end. | Decision, 2026-12-10; `sources.md`, ENTSO-E finding 3 (not yet verified on real payloads) |
+| D-10 | Curve type | Curve type `A03` is expanded to explicit intervals (forward-fill) in silver, never beyond the declared end. | Decision, 2026-12-10; `sources.md`, ENTSO-E finding 3 (not yet verified on real payloads). **Amended 2026-12-16:** verified: every `TimeSeries` recorded is `A03` and omits repeated points (D-29). |
 | D-11 | Watermarks | Request windows and coverage stay hour-aligned. The watermark table is unchanged: the dataset maps to `route` and the zone maps to `respondent`. | Decision, 2026-12-10; 002 D-38 |
 | D-12 | Secrets | `securityToken` is a query parameter. Same key-echo protection as EIA (raw, URL-encoded, base64); never logged, never in errors; redirects are not followed. | Decision, 2026-12-10; 002 D-12, D-27, D-46 |
 | D-13 | Rate limit | Target 1 request per second per process, the same throttle as EIA. The published limits are in D-26. | Decision, 2026-12-10 |
@@ -53,15 +55,22 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 | D-16 | Day-ahead future hours (OQ-11) | A regular run requests `A44` up to `end` plus 48 hours (as EIA `DF` goes to `end` plus 72 hours). The `A44` watermark never advances beyond `end` minus 1 hour. A backfill requests `A44` only within its window. | Decision, 2026-12-10; 002 D-18 |
 | D-17 | No data and coverage (OQ-5) | A chunk with no data never advances the watermark, in regular runs and backfills. In a regular run, a (dataset, zone) with no data over its whole window fails the run (when it is checked: D-23). Intervals at or after `end` (`A44`) do not count as data. Partial lag at the end of the window is accepted, as in spec 002. | Decision, 2026-12-10 |
 | D-18 | Truncation and integrity | XML that does not parse fails the chunk. For each `Period`: curve `A01` has exactly interval / resolution points, one per position; curve `A03` positions start at 1 and fall inside the declared `timeInterval`, and forward-fill stops at the declared end. Any violation fails the chunk. | Decision, 2026-12-10 |
-| D-19 | Natural key plan | The key is provisional: `A75` needs a direction column (generation or consumption, from the in or out domain); `A44` may need a series or sequence discriminator. The design proposes the key, the recorder evidence fixes it, and the parser task depends on it (OQ-10). | Decision, 2026-12-10 |
+| D-19 | Natural key plan | The key is provisional: `A75` needs a direction column (generation or consumption, from the in or out domain); `A44` may need a series or sequence discriminator. The design proposes the key, the recorder evidence fixes it, and the parser task depends on it (OQ-10). **Amended 2026-12-16:** fixed by D-33; `A44` needs a `sequence`. | Decision, 2026-12-10 |
 | D-20 | Mixed resolutions in gold | `resolution` stays in the silver key. When an hour exists in more than one resolution, gold uses the finest resolution that fully covers the hour. | Decision, 2026-12-10 |
 | D-21 | What is a record (OQ-9) | A record is one published `Point`, counted before `A03` expansion. Forward-filled intervals never count toward the quarantine share. A `TimeSeries` with an invalid header quarantines all its points. | Decision, 2026-12-10; refines D-5 |
 | D-22 | Bronze before parsing | Every HTTP 200 body that holds no echoed token and is valid UTF-8 is written to bronze before it is parsed: raw pages are evidence. XML that does not parse then fails the chunk and the bronze rows stay. A body that is not valid UTF-8 fails the chunk without bronze. This is deliberately stricter than spec 002, where an invalid JSON envelope fails before bronze. | Decision, 2026-12-10; as 002 T10a |
 | D-23 | Failure handling | Technical failures (HTTP, XML, curve, quarantine-rate guard, write errors) stop the run at the first failure, as in spec 002. The no-data check of D-17 is evaluated at the end of the run, after every other chunk ran; the run then fails, naming each empty (dataset, zone). | Decision, 2026-12-10 |
 | D-24 | Long upstream outages | A known limitation only: no coverage override in 003. An audited override is Future; a runbook note will describe the manual procedure. | Decision, 2026-12-10 |
 | D-25 | Invalid `Period` header (OQ-14) | A `Period` without a usable `timeInterval` or `resolution` fails the chunk. | Decision, 2026-12-10 |
-| D-26 | Limits and error codes (OQ-6) | 400 requests per minute. One official page enforces it per user account (token), the other per IP: both are binding. 1 request per second (60 per minute) is far below either. One year per request for generation, load and day-ahead prices (secondary source: apis.io rate-limit profile; not verified; low risk with 7-day chunks). 429 is the rate limit, 401 a missing or invalid token. No data is HTTP 200 + acknowledgement root + code 999; HTTP 400 + code 999 is a failed request (wrong parameters). Documented, not yet observed. Paging, compression and response size are not covered by these sources; the recorder observes them. | Decision, 2026-12-10; ENTSO-E help centre (`transparencyplatform.zendesk.com`): "API Rate Limit Part 1" (article 12783148966036) and the error-code table (article 15727773247124). The range limit comes from a secondary source (apis.io rate-limit profile), not read by the human in official docs. |
+| D-26 | Limits and error codes (OQ-6) | 400 requests per minute. One official page enforces it per user account (token), the other per IP: both are binding. 1 request per second (60 per minute) is far below either. One year per request for generation, load and day-ahead prices (secondary source: apis.io rate-limit profile; not verified; low risk with 7-day chunks). 429 is the rate limit, 401 a missing or invalid token. No data is HTTP 200 + acknowledgement root + code 999; HTTP 400 + code 999 is a failed request (wrong parameters). Documented, not yet observed. Paging, compression and response size are not covered by these sources; the recorder observes them. **Amended 2026-12-16:** observed (D-34). HTTP 200 + acknowledgement + 999 for no data is observed (D-30). "HTTP 400 + code 999 is a failed request (wrong parameters)" is **not** observed: a wrong EIC code returned HTTP 200 + 999, the same as no data. 400 + 999 stays a failed request as a defensive rule, unobserved. | Decision, 2026-12-10; ENTSO-E help centre (`transparencyplatform.zendesk.com`): "API Rate Limit Part 1" (article 12783148966036) and the error-code table (article 15727773247124). The range limit comes from a secondary source (apis.io rate-limit profile), not read by the human in official docs. |
 | D-27 | Fixture licence (OQ-13) | Raw ENTSO-E responses are not committed. The recorder writes them to the git-ignored `tests/fixtures/entsoe-raw/`. `tests/tools/sanitize_entsoe_fixtures.py` makes the committed fixtures in `tests/fixtures/entsoe/`: the XML bytes as received, except the text of every `<quantity>` and `<price.amount>`, which becomes a deterministic synthetic value (hash of case, series index and position) in the original format (integer or decimal, sign, number of digits and decimals). Structure, element order, timestamps, resolutions, curve types, positions, domains and header elements are unchanged. Each sanitized file has a `.meta.json` with `"sanitized": true`. Reason: the free re-use status of A75, A65 and A44 is not confirmed from the official list (a secondary source says the 12.1.D day-ahead prices are not on it); revisit before the public dashboard. Tests that need real magnitudes are out of scope for 003. | Decision, 2026-12-15 |
+| D-28 | EIC codes and domains (OQ-1) | DE-LU `10Y1001A1001A82H`, FR `10YFR-RTE------C`, ES `10YES-REE------0`. Requests as in design.md "Requests", all accepted and returning data for the nine pairs: `A65` with `processType=A16` and `outBiddingZone_Domain`; `A75` with `A16` and `in_Domain` alone, which returns the zone's generation series (in domain) and consumption series (out domain); `A44` with `in_Domain` and `out_Domain` (same code), `contract_MarketAgreement.type=A01` and no `processType`. No parameter changed. | Observed 2026-12-16; `sources.md`, "ENTSO-E recorder run", the nine `<dataset>_<zone>` cases. Decision, 2026-12-16 |
+| D-29 | Resolutions and curves (OQ-2) | In December 2026 every dataset and zone is `PT15M`, and every `TimeSeries` is curve `A03` with omitted points. One document can mix resolutions (DE-LU `A44`, 2025-09-30: one `PT60M` and five `PT15M` Periods), and a `TimeSeries` can hold more than one `Period`. The rules of D-9, D-10 and D-18 stand unchanged; a curve type other than `A01` or `A03` still fails the chunk. | Observed 2026-12-16; all data cases and `mtu_change_candidate_day_ahead_price_de_lu`. Decision, 2026-12-16 |
+| D-30 | No-data answer (OQ-3) | No data is HTTP 200, uncompressed, root `Acknowledgement_MarketDocument`, one `Reason` with `code` 999. **An unknown EIC code returns the identical shape** (HTTP 200, 999), so status, root and code cannot tell a wrong code from a gap. FR-10's three-part test is kept, and so is "HTTP 400 is never no data", but 400 + 999 was never observed (what produces a 400 is unknown). The end-of-run check (D-17, D-23) is the only guard against a wrong code and exists in regular runs only: a backfill with a wrong code succeeds and writes nothing (known limitation). The reason text is not matched. | Observed 2026-12-16; `no_data_actual_load_de_lu_2017`, `bad_request_actual_load_invalid_domain`. Decision, 2026-12-16; amends D-26 |
+| D-31 | Token echo (OQ-4) | No response echoed the token, in any of the three forms, acknowledgements included; none of the 16 saved bodies holds a `DOCTYPE`. D-12 and the `DOCTYPE` refusal stay as defence in depth. | Observed 2026-12-16; recorder check over 17 responses and 32 files. Decision, 2026-12-16 |
+| D-32 | UTC, boundaries and clipping (OQ-7) | Every timestamp is UTC, `YYYY-MM-DDTHH:MMZ`; a 25-hour local day has 100 `PT15M` positions, all UTC. `periodEnd` is exclusive. `A65` and `A75` responses are clipped to the requested period. `A44` responses cover every whole local delivery day that overlaps the request, so they reach before `periodStart` and after `periodEnd`, and include tomorrow's day once published. Silver keeps every returned interval; coverage follows the requested chunk only (D-17). | Observed 2026-12-16; `dst_*`, `day_ahead_price_de_lu`, `day_ahead_price_de_lu_with_tomorrow`. Decision, 2026-12-16 |
+| D-33 | Silver keys (OQ-10, D-19) | Key columns per table, always with `zone`, `period_start_utc` and `resolution`: `actual_load` nothing more; `generation_by_type` `psr_type` and `direction`; `day_ahead_price` `sequence`. `direction` is `generation` for a series with `inBiddingZone_Domain` and `consumption` for `outBiddingZone_Domain` (the same type appears in both, for example `B10`); `sequence` is the `classificationSequence_AttributeInstanceComponent.position` text (DE-LU: `1` and `2`, two different series for every interval), `""` when absent (FR, ES). `units` is `MAW` for load and generation and `EUR/MWH` (currency / price unit) for prices. `TimeSeries/mRID` is a running number and is not used. Both DE-LU sequences are kept in silver; which one gold uses is not decided here. | Observed 2026-12-16; `generation_by_type_*`, `day_ahead_price_de_lu`. Decision, 2026-12-16 |
+| D-34 | Paging, compression, size (OQ-6) | No request paged, the 7-day `A75` probe included (17 series, one document). Data responses are gzip; acknowledgements are not compressed. Size at 15 minutes: that probe was 1.3 MB decoded (91 KB on the wire). The 7-day chunk (FR-5) stays. | Observed 2026-12-16; `*.meta.json`, recorder report. Decision, 2026-12-16 |
 
 ## 3. Functional requirements
 
@@ -77,7 +86,7 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 - FR-10: A response means "no matching data" only if all three hold: HTTP 200, root element `Acknowledgement_MarketDocument` and reason code 999. It shall not be quarantined and shall not fail its chunk; the chunk counts as having no data (FR-18). Any other acknowledgement fails the chunk. HTTP 400, also with code 999, is a failed request and never "no data" (D-26).
 - FR-11: Records that fail validation, and conflicting duplicates (same natural key, different values in one chunk), shall go to quarantine without stopping the run, subject to FR-12. Exact duplicates collapse. A document that cannot be parsed as the expected type fails the chunk and is not quarantined.
 - FR-12: If more than 5% of the records read in a chunk are quarantined, the chunk shall fail after bronze and quarantine are written and before the silver `MERGE` and the watermark advance, and the run fails (D-5). A record is one published `Point`, counted before `A03` expansion; forward-filled intervals never count; a `TimeSeries` with an invalid header quarantines all its points (D-21).
-- FR-13: Silver shall be written with `MERGE` on the natural key, which includes at least the zone, `period_start_utc`, `resolution` and, for generation, the production type and the direction (generation or consumption). The key is provisional until the recorder evidence fixes it (D-19, OQ-10). An existing row shall be updated only when its value hash changed. Rows keep `first_seen_at`, `last_updated_at` and `revision_count`, none of which takes part in change detection.
+- FR-13: Silver shall be written with `MERGE` on the natural key, which includes at least the zone, `period_start_utc`, `resolution` and, for generation, the production type and the direction (generation or consumption). The key is provisional until the recorder evidence fixes it (D-19, OQ-10). **Amended 2026-12-16:** the key is fixed by D-33: for prices it includes `sequence`. An existing row shall be updated only when its value hash changed. Rows keep `first_seen_at`, `last_updated_at` and `revision_count`, none of which takes part in change detection.
 - FR-14: One watermark shall be kept per (`source='entsoe'`, `route`=dataset, `respondent`=zone). It means "contiguously covered up to", advances only after the silver `MERGE` of a chunk with data succeeds, never moves beyond the run's `end` minus 1 hour and never moves backwards. A chunk with no data does not advance it (FR-18). A disjoint backfill writes the data, leaves the watermark unchanged and logs a warning with both values.
 - FR-15: Each run shall be recorded in `ops.pipeline_runs`, with its status, windows, per-stream counts and an error summary without secrets.
 - FR-16: The refactor in D-14 shall not change the behaviour of `gridcarbon ingest eia` or `gridcarbon check-credentials`, nor any existing table schema.
@@ -136,23 +145,32 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 - [ ] AC-37 (FR-5, D-23): Given a technical failure in one chunk, then no later chunk runs and no no-data check replaces its error.
 - [ ] AC-38 (FR-19, D-22): Given a body that is not valid UTF-8, then the chunk fails and nothing from it is written, bronze included.
 - [ ] AC-39 (FR-19, D-25): Given a `Period` without a usable `timeInterval` or `resolution`, then bronze holds the response and the chunk fails.
-- [ ] AC-40 (FR-10, D-26): Given the same acknowledgement body with code 999, when it arrives with HTTP 200, then the chunk has no data and the run goes on; when it arrives with HTTP 400, then the run fails as a failed request, nothing is written and no watermark changes.
+- [ ] AC-40 (FR-10, D-26): Given the same acknowledgement body with code 999, when it arrives with HTTP 200, then the chunk has no data and the run goes on; when it arrives with HTTP 400, then the run fails as a failed request, nothing is written and no watermark changes. **Amended 2026-12-16:** HTTP 400 with code 999 was not observed (D-30); this half is proven on a hand-written body, and the rule stays defensive.
 
 ## 6. Open questions
 
 Each is answered by the recorder (R), a spike (S), documentation read by the human (H) or a human decision (D), not by assumption. "Proposed" items are not applied.
 
 ### OQ-1: EIC codes and domains (R, H)
+
+Decided -> D-28 (2026-12-16).
+
 Which EIC code identifies DE-LU, FR and ES, and which domain parameter and area type (bidding zone or control area) does each document accept? A wrong code may return "no matching data" rather than an error, so every (document, zone) must return real data in the recorder run.
 
 ### OQ-2: actual resolutions (R)
 
+Decided -> D-29 (2026-12-16).
+
 Which resolutions does each document use per zone in a recent window? Is day-ahead `A44` now 15-minute? Which curve types appear? A curve type other than `A01` or `A03` has no rule yet.
 
 ### OQ-3: no-data acknowledgement (R, H)
+Decided -> D-30 (2026-12-16).
+
 What are the status, root element and reason code and text when there is no data, and how is it told apart from a real failure? `sources.md`, ENTSO-E finding 5, says reason 999 is used both for no data (HTTP 200) and for invalid parameters (HTTP 400).
 
 ### OQ-4: token echo (R)
+Decided -> D-31 (2026-12-16).
+
 Does any response, including acknowledgements and error pages, echo `securityToken`?
 
 ### OQ-5: no data and coverage (D)
@@ -160,9 +178,11 @@ Does any response, including acknowledgements and error pages, echo `securityTok
 Decided -> D-17 (2026-12-10).
 
 ### OQ-6: limits and chunk size (H, S)
-Decided -> D-26 (2026-12-10). Paging, compression and response size are observed by the recorder; completeness is checked per `Period` (D-18).
+Decided -> D-26 (2026-12-10). Paging, compression and response size observed -> D-34 (2026-12-16); completeness is checked per `Period` (D-18).
 
 ### OQ-7: DST and period boundaries (R)
+Decided -> D-32 (2026-12-16); the proposal below is adopted.
+
 Is every timestamp in the response UTC, including across a DST change? Is a response clipped to the requested period, or does it cover whole days (`sources.md`, ENTSO-E finding 5)? If it covers more:
 - Proposed: silver keeps every returned interval; coverage follows the requested chunk only.
 
@@ -174,6 +194,8 @@ Does ENTSO-E revise published values, how fast, and what is the publication lag 
 Decided -> D-21 (2026-12-10).
 
 ### OQ-10: natural key per dataset (R, D)
+Decided -> D-33 (2026-12-16).
+
 
 Which fields identify a series besides zone, start, resolution and production type? To check: whether `A75` has separate series for generation and consumption of one production type (in-domain and out-domain), which would collide without a direction column; and whether `A44` has several series for one interval (auction or sequence, contract type, currency).
 
@@ -197,6 +219,6 @@ Decided -> D-25 (2026-12-10).
 ### Blocks implementation
 
 - Before `design.md`: none.
-- Before the parser: OQ-1 to OQ-4, OQ-7 and OQ-10 (recorder run, D-15).
+- Before the parser: OQ-1 to OQ-4, OQ-7 and OQ-10 (recorder run, D-15): all answered 2026-12-16 (D-28 to D-33).
 - Not blocking: OQ-8 and OQ-13 (OQ-13 before anything is published). OQ-12 is decided in `design.md`.
 - The D-14 refactor is blocked by none.

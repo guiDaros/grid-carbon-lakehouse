@@ -1,0 +1,32 @@
+{
+  "case": "no_data_actual_load_de_lu_2017",
+  "expect": "no_data",
+  "dataset": "actual_load",
+  "zone": "DE-LU",
+  "params": [
+    [
+      "documentType",
+      "A65"
+    ],
+    [
+      "processType",
+      "A16"
+    ],
+    [
+      "outBiddingZone_Domain",
+      "10Y1001A1001A82H"
+    ],
+    [
+      "periodStart",
+      "201701010000"
+    ],
+    [
+      "periodEnd",
+      "201701020000"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "text/xml",
+  "content_encoding": "",
+  "sanitized": true
+}

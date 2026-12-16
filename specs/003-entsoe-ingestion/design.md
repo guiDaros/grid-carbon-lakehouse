@@ -13,21 +13,25 @@ Terms: a **window** is `[start, end)` in UTC hours. A **dataset** is `actual_loa
 are nine. A **published point** is one `Point` element; an **interval** is one `resolution` step
 after `A03` expansion. The run's **end** is the effective window's end.
 
-What is **not verified** about ENTSO-E (the recorder or a human read settles each):
+What the recorder run of 2026-12-16 verified about ENTSO-E (`docs/sources.md`, "ENTSO-E recorder
+run"; decisions D-28 to D-34), and what is still not verified. "Case" is a file in
+`tests/fixtures/entsoe/`.
 
 | Item | State |
 |---|---|
-| EIC codes | Candidates from general knowledge, no source in this repository: DE-LU `10Y1001A1001A82H`, FR `10YFR-RTE------C`, ES `10YES-REE------0` (OQ-1). |
-| `outBiddingZone_Domain` for `A65` / `A16` | Verified (`docs/sources.md`, ENTSO-E, "Verified request"), for the Netherlands only. |
-| Domain parameters of `A75` and `A44` | Not verified (OQ-1). |
-| `periodEnd` exclusive; clipping to the requested period | Not verified (OQ-7). |
-| Resolutions and curve types per dataset and zone | Not verified (OQ-2). |
-| `Period` / `position` arithmetic; `A03` omits repeated points | Inference (`docs/sources.md`, ENTSO-E findings 2 and 3). |
-| Root elements: `GL_MarketDocument` for `A65` | Verified (`docs/sources.md`, "Format"). For `A75`, and `Publication_MarketDocument` for `A44`: not verified. |
-| No data = HTTP 200, `Acknowledgement_MarketDocument`, reason 999 | Documented, not yet observed (D-26; OQ-3). |
-| Element names for direction, PSR type, auction sequence, units | Not verified (OQ-10). |
-| Token echo; paging; compression; response size | Not verified (OQ-4; D-26). |
-| 400 requests per minute; one year per request | Documented, not yet observed (D-26). The two pages disagree on token or IP; both are binding. |
+| EIC codes | **Verified** (D-28): DE-LU `10Y1001A1001A82H`, FR `10YFR-RTE------C`, ES `10YES-REE------0` return data for all three datasets. A wrong code is not an error (below). |
+| Domain parameters | **Verified** (D-28): `A65` `outBiddingZone_Domain`; `A75` `in_Domain` alone, which also returns the out-domain (consumption) series; `A44` `in_Domain` + `out_Domain`. |
+| `periodEnd` exclusive; clipping | **Verified** (D-32): exclusive; `A65` and `A75` clipped to the request; `A44` returns whole local delivery days overlapping it. |
+| Resolutions and curve types | **Verified** (D-29): `PT15M` and `A03` everywhere in 2026-12; a document may mix `PT60M` and `PT15M` (`mtu_change_candidate_day_ahead_price_de_lu`). |
+| `A03` omits repeated points; `Period` / `position` arithmetic | **Verified** (D-29, D-32), also on the 25-hour day (`dst_*`, 100 positions). |
+| Root elements | **Verified**: `GL_MarketDocument` for `A65` and `A75`, `Publication_MarketDocument` for `A44`; timestamps `YYYY-MM-DDTHH:MMZ`. |
+| No data = HTTP 200, `Acknowledgement_MarketDocument`, reason 999 | **Observed** (D-30), and **an unknown EIC code returns the same answer**. HTTP 400 + 999 was **not** observed. |
+| Element names for direction, PSR type, sequence, units | **Verified** (D-33): see "Silver". |
+| Token echo; paging; compression; response size | **Verified** (D-31, D-34): no echo, no paging, gzip for data, 1.3 MB for 7 days of `A75` DE-LU. |
+| 400 requests per minute; one year per request | Documented, not observed (D-26). The two pages disagree on token or IP; both are binding. The one-year limit is from a secondary source. |
+| What sequences 1 and 2 of DE-LU `A44` mean | **Not known.** Two different series for every interval; silver keeps both (D-33). |
+| What produces HTTP 400 | **Not known.** A wrong EIC code does not. |
+| The Python XML-security page | **Not read** (below). |
 
 ## Components & files
 
@@ -84,9 +88,9 @@ they are. `EiaClient` keeps its public methods and delegates `fetch`.
 | `.../planner.py` | Pure: window from coverage, chunks per dataset, `A44` horizon. |
 | `.../requests.py` | Pure: parameters per (dataset, zone, chunk), without the token. Shared with the recorder. |
 | `.../client.py` | `EntsoeClient`: one request per chunk through `SourceClient`; `EntsoeError`. |
-| `.../documents.py` | Pure: `DOCTYPE` refusal, XML parse, root name, no-data classification. |
-| `.../parser.py` | Pure: market documents → intervals, quarantine records; integrity checks. |
-| `.../models.py` | Pydantic v2 models for series header and point. |
+| `.../documents.py` | Pure: strict UTF-8, `DOCTYPE` refusal, XML parse (`parse_root`), root name, no-data classification. |
+| `.../parser.py` | Pure: `parse_chunk(dataset, zone, body)` → `ParsedChunk(rows_read, silver, quarantine)`; `Period` and curve checks (`ParseError`), `A03` expansion, duplicates. |
+| `.../models.py` | Pydantic v2 models: one header model per dataset (`LoadHeader`, `GenerationHeader`, `PriceHeader`) and `PointValue`. |
 | `.../writers.py` | Bronze append, silver schemas and `MERGE`, table URIs. |
 | `.../ingest.py` | One run: plan, chunks, write order, counts, end-of-run no-data check. |
 | `src/gridcarbon/ops.py` | `RunError` gains an optional `detail`. It holds only values that come from config (dataset and zone names), never exception, response or user text. No schema change. |
@@ -103,7 +107,8 @@ shared run loop when the third source (Open-Meteo, spec 004) arrives. No new dep
 
 | Constant | Value | Source |
 |---|---|---|
-| Zones | `DE-LU`, `FR`, `ES`, with their EIC codes | D-1, OQ-1 |
+| Zones | `DE-LU`, `FR`, `ES`, with their EIC codes | D-1, D-28 |
+| Resolutions accepted | `PT15M`, `PT30M`, `PT60M` | D-9, D-29 |
 | Datasets | `actual_load`, `generation_by_type`, `day_ahead_price` | D-2 |
 | Minimum interval between request starts | 1 s | D-13 |
 | Reprocessing window; maximum gap | 72 h; 7 days | D-6, D-7 |
@@ -119,21 +124,23 @@ is added at send time.
 | Dataset | `documentType` | `processType` | Domain parameters (value: the zone's EIC) | Other |
 |---|---|---|---|---|
 | `actual_load` | `A65` | `A16` | `outBiddingZone_Domain` | — |
-| `generation_by_type` | `A75` | `A16` | `in_Domain` (not verified) | no `psrType` filter |
-| `day_ahead_price` | `A44` | — | `in_Domain` and `out_Domain`, same code (not verified) | `contract_MarketAgreement.type=A01` (not verified) |
+| `generation_by_type` | `A75` | `A16` | `in_Domain` | no `psrType` filter; the response also holds the out-domain (consumption) series |
+| `day_ahead_price` | `A44` | — | `in_Domain` and `out_Domain`, same code | `contract_MarketAgreement.type=A01` |
 
 `curveType` is not sent; the parser handles what the response declares.
 
-**Provisional in code (T2a).** `sources/entsoe/config.py` and `requests.py` mark as provisional,
-not verified: the EIC codes, every `processType`, the domain parameter names of `A75` and `A44`
-(`outBiddingZone_Domain` for `A65` is verified for the Netherlands only), `contract_MarketAgreement.type`,
-the base URL, and whether `periodEnd` is exclusive. `periodEnd` is sent as the chunk's end, unchanged.
-The T4 recorder settles each one (OQ-1, OQ-7); until then the unit tests pin what the code sends, not
-what ENTSO-E accepts.
+**Verified in code (T4, 2026-12-16).** `sources/entsoe/config.py` and `requests.py` no longer mark anything
+as provisional: the EIC codes, every `processType`, the domain parameters, `contract_MarketAgreement.type`,
+the base URL and the exclusive `periodEnd` were all accepted by the recorder run, and no value had to
+change. `periodEnd` is sent as the chunk's end, unchanged. A unit test (`test_recorded_requests_equal_what_the_code_builds`)
+rebuilds each recorded request from the `.meta.json` files. What this does not prove is that a code
+is *the* right one: a wrong code returns HTTP 200 + 999, like a gap (D-30), so the guard is that every
+pair must return data in a regular run.
 
 **Chunk size.** 7 days, as in spec 002: a chunk is the unit of retry, of the guard and of memory
 (at 15 minutes, 672 intervals per series). The documented limit is one year per request (D-26). A regular run's window is at most 7 days, so `A75` and `A65` need
-one chunk per zone; `A44`, with 48 h more, can need two.
+one chunk per zone; `A44`, with 48 h more, can need two. An `A44` response reaches whole local
+delivery days (D-32), so its intervals can start before the chunk and end after it.
 
 **Planner** (pure; `now` and coverage passed in)
 - Regular: `end = floor_hour(now)`. Every pair needs a `covered_through`. `base` is the minimum
@@ -162,52 +169,78 @@ Observed locally on 2026-12-10, Python 3.12.16 with Expat 2.9.0, Windows:
 | External DTD reference | Parsed; the probe does not prove that nothing was fetched |
 
 So amplification is capped, not prevented. The Python documentation page for XML security
-(<https://docs.python.org/3.12/library/xml.html#xml-security>) was not read in this session; the
-parser task reads it and records what it says. Hardening, in our code: a body containing
+(<https://docs.python.org/3.12/library/xml.html#xml-security>) was **still not read** in the parser
+task (T5a ran without network access); a human or a later session reads it and records what it says here. Hardening, in our code: a body containing
 `<!DOCTYPE` fails the chunk before parsing, which removes entity definitions altogether. That
-ENTSO-E sends none is checked by the recorder. Tests run the external-entity and amplification
+ENTSO-E sends none was checked by the recorder: none of the 16 saved bodies holds a `DOCTYPE` (D-31). Tests run the external-entity and amplification
 probes, so a runtime with an older Expat fails CI.
 
-**Reading a document.** The root's local name decides the kind: the dataset's expected market
-document, or `Acknowledgement_MarketDocument`. Anything else fails the chunk. Elements are matched
-by local name, because the namespace differs per document type and version.
+**Reading a document.** `documents.parse_root` refuses a body that is not strict UTF-8, holds a
+`DOCTYPE` or is not well-formed XML. The root's local name must be the dataset's expected market
+document (`GL_MarketDocument` for `A65` and `A75`, `Publication_MarketDocument` for `A44`);
+`documents.classify` has already taken `Acknowledgement_MarketDocument` out as no data (or failed
+the chunk), and an acknowledgement given to the parser fails it, so it never counts as data.
+Anything else fails the chunk. Elements are matched by local name, because the namespace differs per
+document type and version (three namespaces were seen). The element names the parser reads:
 
-**Per `Period`** (D-18, D-25):
-1. `timeInterval` start and end (UTC) and `resolution` in `PT15M`, `PT30M`, `PT60M`; the length
-   must be a whole number `n` of resolutions. Otherwise the chunk fails.
-2. `A01`: exactly `n` points, positions 1 to `n` each once.
-3. `A03`: position 1 present, all positions in 1 to `n`, none repeated. Each point fills forward
-   to the next one, the last to `n`.
-4. Any other curve type fails the chunk.
-5. Interval start = `timeInterval.start + (position - 1) × resolution`.
+| | `A65` | `A75` | `A44` |
+|---|---|---|---|
+| Value | `quantity` | `quantity` | `price.amount` |
+| In domain | — | `inBiddingZone_Domain.mRID` | `in_Domain.mRID` |
+| Out domain | `outBiddingZone_Domain.mRID` | `outBiddingZone_Domain.mRID` | `out_Domain.mRID` |
+| Production type | — | `MktPSRType/psrType` | — |
+| Unit | `quantity_Measure_Unit.name` | `quantity_Measure_Unit.name` | `currency_Unit.name`, `price_Measure_Unit.name` |
+| Sequence | — | — | `classificationSequence_AttributeInstanceComponent.position` |
 
-A position that is missing or not an integer makes the `Period` uncheckable: the chunk fails.
+**Per `Period`** (D-18, D-25), in this order; any violation raises `ParseError` and fails the chunk:
+1. `timeInterval` start and end in `YYYY-MM-DDTHH:MMZ` (UTC; seconds are not accepted, none was
+   seen), `resolution` in `PT15M`, `PT30M`, `PT60M`; the length must be a whole number `n` of
+   resolutions, at least one and at most 366 days (a guard: one point forward-filled over an absurd
+   `Period` would otherwise expand without bound; observed Periods are at most the chunk).
+2. The curve type of the `TimeSeries` is `A01` or `A03`; anything else, or none, fails.
+3. Every `Point` has a `position` that is a plain run of digits; none repeated.
+4. `A01`: exactly `n` points, positions 1 to `n`.
+5. `A03`: position 1 present, all positions in 1 to `n`. Each point fills forward to the next
+   published one, the last to `n`. Points may arrive in any order and are sorted.
+6. Interval start = `timeInterval.start + (position - 1) × resolution`, in UTC arithmetic. No time
+   zone is involved, also on the 25-hour day.
+
+A `TimeSeries` may hold several `Period`s; each is checked and filled on its own, and a fill never
+crosses into the next `Period`.
 
 **Records and quarantine** (D-21, FR-11). The share's denominator is the number of published
-points. A point with a missing or non-finite quantity or price is invalid; negative prices are
-valid. An invalid `TimeSeries` header (no zone, PSR type, unit) puts all its points in quarantine.
-Points are validated for the header and value only after the structural checks above.
-Rows are grouped by silver key: equal values collapse; different values withhold that key from
-silver and quarantine each published point behind it once. The same point's other intervals are
-kept.
+points (`rows_read`). A point with a missing or non-finite quantity or price is invalid (a decimal
+text is required; `nan`, `inf`, a comma or an empty text are not); negative prices and zero are valid.
+An invalid `TimeSeries` header puts all its points in quarantine. A header is invalid when:
+a domain it names is not the requested zone's code; `A65` has no out-domain; `A75` has both domains
+or neither, or no production type; `A44` lacks an in- or out-domain; a unit, currency or price unit
+is missing. Points are validated for the header and value only after the structural checks above.
+**An invalid point yields no silver rows**: its span (to the next published point) is left empty and
+the value before it is not carried over it. Rows are grouped by silver key: equal values (and units)
+collapse; different values withhold that key from silver and quarantine each published point behind
+it once, even if it sits behind several conflicting keys. The same point's other intervals are kept.
+Quarantine records are in the order of the published points.
 
 The shared guard is called with the label `<dataset>/<zone>`, so its error names both and the share
 (AC-14). Its signature does not change.
 
 **Which intervals are kept.** Every interval of the response, also outside the requested chunk
-(proposed answer to OQ-7).
+(decided, D-32: an `A44` response always reaches outside it).
 
 **What counts as data** (D-17): at least one valid interval whose start lies in
 `[chunk.start, min(chunk.end, end))`. Intervals outside the chunk or at or after `end` are stored
 but do not count.
 
-**No-data acknowledgement** (FR-10, D-26; **documented, not yet observed**). Code 999 alone is not
-the signal. It takes all three: HTTP 200, root `Acknowledgement_MarketDocument`, and every
-`Reason/code` equal to `999`. HTTP 400 with code 999 means wrong parameters: a failed request,
-never "no data".
-A recognised answer yields no points, so the chunk has no data. Any other acknowledgement raises
-`EntsoeError` after bronze. The reason text is not matched and never logged (it comes from the
+**No-data acknowledgement** (FR-10, D-26, D-30; **observed**). Code 999 alone is not the signal. It
+takes all three: HTTP 200, root `Acknowledgement_MarketDocument`, and every `Reason/code` equal to
+`999`. HTTP 400 with code 999 is a failed request, never "no data" (a defensive rule: 400 + 999 was not
+observed). A recognised answer yields no points, so the chunk has no data. Any other acknowledgement
+raises `EntsoeError` after bronze. The reason text is not matched and never logged (it comes from the
 response).
+
+**Corrected by the evidence:** a wrong EIC code is **not** a 400. It returns the identical answer
+(HTTP 200, code 999). So this recognition cannot tell a wrong code from a gap, and the only guard is the
+end-of-run check (D-23), which regular runs have and backfills do not. The parser is not involved.
 
 ## Data contracts
 
@@ -226,7 +259,7 @@ The columns of spec 002's bronze, in the same order.
 | `run_id` | string | NN | |
 | `route` | string | NN | the dataset |
 | `params` | string | NN | Sorted JSON pairs, without `securityToken`; holds the zone's EIC and the chunk |
-| `page_offset` | int64 | NN | 0; no paging is known (OQ-6) |
+| `page_offset` | int64 | NN | 0; no request paged (D-34) |
 | `http_status` | int32 | NN | 200 |
 | `payload` | string | NN | Body decoded as strict UTF-8 |
 | `payload_hash` | string | NN | SHA-256 of the body bytes |
@@ -237,23 +270,33 @@ The columns of spec 002's bronze, in the same order.
 
 ### Silver — one table per dataset, unpartitioned
 
-**Keys are provisional: the recorder evidence fixes them (D-19, OQ-10), and the parser task waits
-for it.**
+**Keys are fixed by the recorder evidence (D-33, OQ-10).** The key of each table is its `key` columns.
 
 | Column | `actual_load` | `generation_by_type` | `day_ahead_price` | Type | Null |
 |---|---|---|---|---|---|
 | `zone` | key | key | key | string | NN |
 | `psr_type` | — | key | — | string | NN |
 | `direction` (`generation` / `consumption`) | — | key | — | string | NN |
-| `sequence` (auction or series discriminator; `""` if the document has none) | — | — | key | string | NN |
+| `sequence` (`classificationSequence` position: `"1"`, `"2"` for DE-LU; `""` for FR and ES) | — | — | key | string | NN |
 | `period_start_utc` | key | key | key | ts | NN |
 | `resolution` (`PT15M`, `PT30M`, `PT60M`) | key | key | key | string | NN |
 | `value` | ✓ | ✓ | ✓ | float64 | NN |
-| `units` (`MAW`; for prices, currency/unit) | ✓ | ✓ | ✓ | string | NN |
+| `units` (`MAW` for load and generation; `EUR/MWH` for prices) | ✓ | ✓ | ✓ | string | NN |
 | `value_hash`, `first_seen_at`, `last_updated_at`, `revision_count`, `last_run_id` | ✓ | ✓ | ✓ | as spec 002 | NN |
 
-- `direction`: `consumption` if the series names an out domain, `generation` if it names an in
-  domain; both or neither is an invalid header. Not verified.
+The parser's `SilverRow` holds all of `zone`, `psr_type`, `direction`, `sequence`, `period_start_utc`,
+`resolution`, `value`, `units`, `value_hash`, with `""` where a table has no such column; the writers
+(T6b) take the columns of their table.
+
+- `direction`: `generation` if the series names an in domain (`inBiddingZone_Domain`), `consumption`
+  if it names an out domain; both or neither is an invalid header. **Verified**: the same production
+  type appears in both (`B10` in all three zones, `B25` in FR and ES, `B05` in FR), so without it two
+  series would collide. `A65` has only an out domain and no `direction` column.
+- `sequence`: DE-LU publishes two series for every interval (positions 1 and 2) with different values;
+  FR and ES publish none. What they mean is not known; both are kept, and gold chooses. `auction.type`,
+  `businessType`, `contract_MarketAgreement.type`, currency and price unit never varied, so they are not
+  in the key; a change shows up as a different `units` or a conflict. `TimeSeries/mRID` is a running
+  number per document and is not used.
 - `value_hash` covers `value` and `units`, as in spec 002. `MERGE` updates only when it differs
   (FR-13). Whether a point was forward-filled is not stored.
 
@@ -261,9 +304,10 @@ for it.**
 
 The shared schema of spec 002: `route` (dataset), `record_hash`, `record`, `reason`
 (`invalid_record`, `conflicting_duplicate`), `detail`, `run_id`, `payload_hash`, `page_offset` (0),
-`quarantined_at`. `record` is canonical JSON of the published point **with** its series header
-(zone, PSR type, direction, sequence), `Period` start, resolution and position, so that equal
-quantities in different series do not collapse.
+`quarantined_at`. `record` is canonical JSON of the published point **with** its raw series header
+(the in and out domain, production type, units, currency, price unit and sequence, as read, not as
+validated), the zone, `Period` start, resolution and position, so that equal quantities in different
+series do not collapse.
 
 ### `ops/watermarks` — unchanged schema, `MERGE` on (`source`, `route`, `respondent`)
 
@@ -370,8 +414,9 @@ retries, so the run fails and the next one recovers.
 
 ## Testing strategy
 
-Unit tests use `respx`, a fake token, injected clock and sleep and local Delta tables; before the
-recorder, hand-written XML proves our code only. Integration tests run against Azurite. CI calls
+Unit tests use `respx`, a fake token, injected clock and sleep and local Delta tables. Since the
+recorder run (2026-12-16) the parser tests also run on the sanitized fixtures; hand-written XML
+proves our code only (violations, edge cases) and copies shapes seen in the fixtures. Integration tests run against Azurite. CI calls
 no ENTSO-E endpoint (NFR-5).
 
 | AC | Type | What proves it |
@@ -400,7 +445,8 @@ no ENTSO-E endpoint (NFR-5).
 
 Also: external-entity, amplification and `DOCTYPE` tests; a full run twice over `az://`.
 
-**Recorder (D-15).** The human runs it with `ENTSOE_API_TOKEN` from the environment. It follows
+**Recorder (D-15).** Run on 2026-12-16 (results: `docs/sources.md`; exit 2 because the deliberate 400 case
+returned HTTP 200). The human runs it with `ENTSOE_API_TOKEN` from the environment. It follows
 spec 002's rules: check every byte for the token, write nothing on a hit or on any failed check,
 never print a URL or body. Windows are one day, so that files stay small:
 1. each of the nine pairs, recent window: must return data (OQ-1, OQ-2, OQ-10);
@@ -415,22 +461,22 @@ watermarks, publication lag and a token search over logs and bronze go to `docs/
 
 ## Open questions
 
-| OQ | Question | Answered by |
+| OQ | Question | State |
 |---|---|---|
-| OQ-1 | EIC codes and domain parameters | Recorder step |
-| OQ-2 | Resolutions and curve types | Recorder step |
-| OQ-3 | No-data acknowledgement format | Recorder step |
-| OQ-4 | Token echo | Recorder step |
-| OQ-6 | Limits | Decided (D-26); recorder observes paging, compression and size |
-| OQ-7 | UTC across DST; clipping or whole days | Recorder step |
-| OQ-8 | Revisions and publication lag | Real run; the orchestration spec for the long view |
-| OQ-10 | Natural keys | Recorder evidence; keys fixed in this document before the parser task |
+| OQ-1 | EIC codes and domain parameters | Decided, D-28 |
+| OQ-2 | Resolutions and curve types | Decided, D-29 |
+| OQ-3 | No-data acknowledgement format | Decided, D-30; HTTP 400 never observed |
+| OQ-4 | Token echo | Decided, D-31 |
+| OQ-6 | Limits | Decided (D-26); paging, compression and size observed, D-34 |
+| OQ-7 | UTC across DST; clipping or whole days | Decided, D-32 |
+| OQ-8 | Revisions and publication lag | Open: real run; `revisionNumber` was 1 in every recorded document |
+| OQ-10 | Natural keys | Decided, D-33 |
 | OQ-12 | XML parser | Proposed here: standard library; confirmed when this design is approved |
 | OQ-13 | Terms of use | Fixtures decided (D-27, 2026-12-15): raw responses not committed, synthetic values. Human read before anything is published |
 
 ## Decisions added during implementation
 
-D-27 (2026-12-15) is in `requirements.md`: raw ENTSO-E responses are not committed; the committed fixtures are sanitized (see "Components & files"). Tests that need real magnitudes are out of scope for 003. Numbering continues from D-28. The design choices were approved on 2026-12-10, with the
+D-27 (2026-12-15) is in `requirements.md`: raw ENTSO-E responses are not committed; the committed fixtures are sanitized (see "Components & files"). Tests that need real magnitudes are out of scope for 003. D-28 to D-34 (2026-12-16) record the recorder findings (OQ-1 to OQ-4, OQ-6, OQ-7, OQ-10). Numbering continues from D-35. The design choices were approved on 2026-12-10, with the
 constraints written into "Components & files".
 
 ## Related ADRs

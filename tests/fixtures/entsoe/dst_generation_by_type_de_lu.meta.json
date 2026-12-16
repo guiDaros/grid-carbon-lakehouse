@@ -1,0 +1,32 @@
+{
+  "case": "dst_generation_by_type_de_lu",
+  "expect": "data",
+  "dataset": "generation_by_type",
+  "zone": "DE-LU",
+  "params": [
+    [
+      "documentType",
+      "A75"
+    ],
+    [
+      "processType",
+      "A16"
+    ],
+    [
+      "in_Domain",
+      "10Y1001A1001A82H"
+    ],
+    [
+      "periodStart",
+      "202610242200"
+    ],
+    [
+      "periodEnd",
+      "202610252300"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "text/xml",
+  "content_encoding": "gzip",
+  "sanitized": true
+}
