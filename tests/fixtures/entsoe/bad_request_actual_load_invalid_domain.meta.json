@@ -1,0 +1,32 @@
+{
+  "case": "bad_request_actual_load_invalid_domain",
+  "expect": "bad_request",
+  "dataset": "actual_load",
+  "zone": "INVALID",
+  "params": [
+    [
+      "documentType",
+      "A65"
+    ],
+    [
+      "processType",
+      "A16"
+    ],
+    [
+      "outBiddingZone_Domain",
+      "NOT-AN-EIC"
+    ],
+    [
+      "periodStart",
+      "202612150000"
+    ],
+    [
+      "periodEnd",
+      "202612160000"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "text/xml",
+  "content_encoding": "",
+  "sanitized": true
+}

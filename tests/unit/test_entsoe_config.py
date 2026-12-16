@@ -1,11 +1,14 @@
 """ENTSO-E constants and request parameters (specs/003-entsoe-ingestion, T2a).
 
-The EIC codes, `processType`, domain parameter names and `periodEnd` semantics are provisional
-(not verified until the T4 recorder run), so these tests pin what the code sends, not what
-ENTSO-E accepts.
+The EIC codes, `processType`, domain parameter names and `periodEnd` semantics were verified by the
+T4 recorder run of 2026-12-16 (D-28, D-32): the parameters below are those of the recorded cases.
+These tests pin what the code sends; `test_recorded_requests_equal_what_the_code_builds` ties
+that to the recorded `.meta.json` files.
 """
 
+import json
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -164,3 +167,23 @@ def test_no_parameter_holds_the_token(dataset: Dataset, zone: Zone) -> None:
     # The transport adds the token; a fake one must not be reachable from the parameters.
     assert all(FAKE_TOKEN not in name and FAKE_TOKEN not in value for name, value in params)
     assert all(TOKEN_PARAM.lower() not in name.lower() for name, _ in params)
+
+
+RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "entsoe"
+EXPECT_DATA = sorted(
+    p.name.removesuffix(".meta.json")
+    for p in RECORDED.glob("*.meta.json")
+    if json.loads(p.read_bytes())["expect"] == "data"
+)
+
+
+@pytest.mark.parametrize("case", EXPECT_DATA)
+def test_recorded_requests_equal_what_the_code_builds(case: str) -> None:
+    meta = json.loads((RECORDED / f"{case}.meta.json").read_bytes())
+    zone = next(z for z in ZONES if z.name == meta["zone"])
+    dataset = BY_NAME[meta["dataset"]]
+    recorded = [tuple(pair) for pair in meta["params"]]
+    start = datetime.strptime(dict(recorded)["periodStart"], "%Y%m%d%H%M").replace(tzinfo=UTC)
+    end = datetime.strptime(dict(recorded)["periodEnd"], "%Y%m%d%H%M").replace(tzinfo=UTC)
+
+    assert list(request_params(dataset, zone, TimeWindow(start, end))) == recorded

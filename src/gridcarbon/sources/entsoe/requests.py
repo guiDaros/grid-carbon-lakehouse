@@ -4,9 +4,10 @@ Shared by the client and the fixture recorder. `securityToken` is added only ins
 transport's send call, so parameters built here can be stored and logged. Parameters are
 (name, value) pairs, in a fixed order.
 
-PROVISIONAL, NOT VERIFIED: the parameter names and values come from `config`, which lists what
-is unverified; whether `periodEnd` is exclusive and whether the response is clipped to the
-period are open too (OQ-7). The chunk's bounds are sent as they are. The T4 recorder settles it.
+Verified by the T4 recorder (2026-12-16; D-32): `periodEnd` is exclusive. `A75` and `A65`
+responses are clipped to the requested period; `A44` responses cover every whole local delivery
+day that overlaps it, so they reach before `periodStart` and after `periodEnd`. The chunk's
+bounds are sent as they are.
 """
 
 from gridcarbon.coverage import require_aligned

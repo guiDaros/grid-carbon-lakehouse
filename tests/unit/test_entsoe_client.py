@@ -33,7 +33,7 @@ ZONE = ZONES[0]
 LABEL = "actual_load/DE-LU"
 CHUNK = TimeWindow(datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 8, tzinfo=UTC))
 DATA = b"<GL_MarketDocument><TimeSeries/></GL_MarketDocument>"
-# Hand-built from the documented shape: not yet observed (D-26, OQ-3).
+# Hand-built; the 200 + 999 shape was observed on 2026-12-16 (D-30). HTTP 400 + 999 was not.
 NO_DATA = (
     b"<Acknowledgement_MarketDocument><Reason><code>999</code></Reason>"
     b"</Acknowledgement_MarketDocument>"

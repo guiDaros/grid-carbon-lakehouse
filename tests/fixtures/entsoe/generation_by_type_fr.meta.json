@@ -1,0 +1,32 @@
+{
+  "case": "generation_by_type_fr",
+  "expect": "data",
+  "dataset": "generation_by_type",
+  "zone": "FR",
+  "params": [
+    [
+      "documentType",
+      "A75"
+    ],
+    [
+      "processType",
+      "A16"
+    ],
+    [
+      "in_Domain",
+      "10YFR-RTE------C"
+    ],
+    [
+      "periodStart",
+      "202612150000"
+    ],
+    [
+      "periodEnd",
+      "202612160000"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "text/xml",
+  "content_encoding": "gzip",
+  "sanitized": true
+}

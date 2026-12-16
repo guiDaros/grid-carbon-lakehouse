@@ -1,0 +1,32 @@
+{
+  "case": "actual_load_de_lu",
+  "expect": "data",
+  "dataset": "actual_load",
+  "zone": "DE-LU",
+  "params": [
+    [
+      "documentType",
+      "A65"
+    ],
+    [
+      "processType",
+      "A16"
+    ],
+    [
+      "outBiddingZone_Domain",
+      "10Y1001A1001A82H"
+    ],
+    [
+      "periodStart",
+      "202612150000"
+    ],
+    [
+      "periodEnd",
+      "202612160000"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "text/xml",
+  "content_encoding": "gzip",
+  "sanitized": true
+}

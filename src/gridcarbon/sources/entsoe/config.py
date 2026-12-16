@@ -4,22 +4,25 @@ Code constants, not environment settings: changing one is a reviewed code change
 token and the storage URI stay in `gridcarbon.config.Settings`. `D-n` refers to
 `specs/003-entsoe-ingestion/requirements.md`.
 
-PROVISIONAL, NOT VERIFIED: every EIC code, `processType`, domain parameter name and extra
-parameter below comes from general knowledge; no source in this repository confirms it, except
-`outBiddingZone_Domain` for `A65`, verified for the Netherlands only (`docs/sources.md`, ENTSO-E,
-"Verified request"). The T4 recorder run settles each one (OQ-1, OQ-7): a wrong EIC code may
-return "no matching data" instead of an error, so each pair must return real data there.
+VERIFIED by the T4 recorder run of 2026-12-16 (OQ-1, OQ-7; D-28, `docs/sources.md`, "ENTSO-E
+recorder run"): every EIC code, `processType`, domain parameter, extra parameter and the base URL
+below was accepted and returned data for all nine (dataset, zone) pairs; the cases are
+`tests/fixtures/entsoe/<dataset>_<zone>`. No value needed correcting. What the evidence does not
+prove: that a code is the only one that works, or that a *wrong* code fails: an unknown EIC code
+returns "no matching data" with HTTP 200, like a real gap (D-30).
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
+from types import MappingProxyType
 from typing import Final
 
 from gridcarbon.coverage import Stream
 
 SOURCE: Final = "entsoe"
 
-# PROVISIONAL (OQ-1): the host and path are from general knowledge; T4 confirms them.
+# Verified: all recorded requests (T4, 2026-12-16) went here and returned HTTP 200.
 BASE_URL: Final = "https://web-api.tp.entsoe.eu/api"
 
 # The name of the query parameter that carries the token. The transport adds it at send time;
@@ -38,7 +41,8 @@ class Zone:
     eic: str
 
 
-# D-1. PROVISIONAL (OQ-1): EIC codes from general knowledge, not verified. Run order.
+# D-1, D-28. Verified: each code returned data for all three datasets, and the response names the
+# same code in its domain elements. Run order.
 ZONES: Final[tuple[Zone, ...]] = (
     Zone("DE-LU", "10Y1001A1001A82H"),
     Zone("FR", "10YFR-RTE------C"),
@@ -70,8 +74,10 @@ GENERATION_BY_TYPE: Final = "generation_by_type"
 DAY_AHEAD_PRICE: Final = "day_ahead_price"
 
 # D-2. Run order (design.md "Flow").
-# PROVISIONAL (OQ-1): `processType` and domain parameter names are not verified, except
-# `outBiddingZone_Domain` for `A65` (Netherlands). `A44` has no `processType` in this design.
+# Verified (D-28): `A75` with `in_Domain` alone returns the generation series (in domain) and the
+# consumption series (out domain, e.g. pumped storage) of the zone. `A65` takes
+# `outBiddingZone_Domain`. `A44` takes `in_Domain` and `out_Domain` with the same code and
+# `contract_MarketAgreement.type=A01`, and no `processType`.
 DATASETS: Final[tuple[Dataset, ...]] = (
     Dataset(ACTUAL_LOAD, "A65", "A16", ("outBiddingZone_Domain",)),
     Dataset(GENERATION_BY_TYPE, "A75", "A16", ("in_Domain",)),
@@ -82,6 +88,16 @@ DATASETS: Final[tuple[Dataset, ...]] = (
         ("in_Domain", "out_Domain"),
         (("contract_MarketAgreement.type", "A01"),),
     ),
+)
+
+# Period resolutions the parser accepts (D-9, D-18). Observed: `PT15M` for every dataset and zone
+# in December 2026, and `PT60M` for day-ahead prices before 2025-10-01 (D-29).
+RESOLUTIONS: Final[Mapping[str, timedelta]] = MappingProxyType(
+    {
+        "PT15M": timedelta(minutes=15),
+        "PT30M": timedelta(minutes=30),
+        "PT60M": timedelta(hours=1),
+    }
 )
 
 # D-13: minimum interval between request starts, retries included (NFR-1).

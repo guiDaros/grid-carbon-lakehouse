@@ -135,16 +135,76 @@ Still open:
 
 ### Findings that shape the design
 1. **Namespaced XML.** The parser must handle namespaces explicitly (namespace differs per document type — generation/load vs. market/price documents). ✅
-2. **Each `TimeSeries` carries its own `Period` with a `resolution`** (e.g. `PT15M`, `PT60M`) and `Point`s indexed by `position`. Timestamps must be computed as `period_start + (position - 1) × resolution`. ❓ verify on real payloads (spec 003)
-3. **Curve type `A03`:** blocks have variable size 📄 ([Code List v36](https://eepublicdownloads.entsoe.eu/clean-documents/EDI/Library/Core/entso-e-code-list-v36r0.pdf), "StandardCurveTypeList"). Inference: points may be omitted: not stated in the sources read; the `A44` example in the [API collection](https://documenter.getpostman.com/view/7009892/2s93JtP3F6) has no position 14. Inference: each value lasts until the next block starts → must forward-fill; confirm on real payloads (spec 003). `A03` is the API default (API collection, `curveType`).
+2. **Each `TimeSeries` carries its own `Period` with a `resolution`** (e.g. `PT15M`, `PT60M`) and `Point`s indexed by `position`. Timestamps must be computed as `period_start + (position - 1) × resolution`. 👁 verified 2026-12-16 on 14 real responses (spec 003 T4, "ENTSO-E recorder run"): all UTC, also on the 25-hour day.
+3. **Curve type `A03`:** blocks have variable size 📄 ([Code List v36](https://eepublicdownloads.entsoe.eu/clean-documents/EDI/Library/Core/entso-e-code-list-v36r0.pdf), "StandardCurveTypeList"). Inference: points may be omitted: not stated in the sources read; the `A44` example in the [API collection](https://documenter.getpostman.com/view/7009892/2s93JtP3F6) has no position 14. Inference: each value lasts until the next block starts → must forward-fill. 👁 confirmed 2026-12-16: every `TimeSeries` of the three datasets is `A03` and omits repeated points (spec 003 T4). `A03` is the API default (API collection, `curveType`).
 4. **Rate limit:** 400 requests per minute per user account (API token), not per IP. A token over 400 per minute may be banned temporarily, about 10 minutes; distributed systems using one token share the limit. 📄 ([API Rate Limit Part 1](https://transparencyplatform.zendesk.com/hc/en-us/articles/12783148966036-API-Rate-Limit-Part-1), newer article; read by the human (pasted text), 2026-12-04)
    → **Conflict recorded:** [Query Response](https://transparencyplatform.zendesk.com/hc/en-us/articles/15727773247124) (older article; read by the human (pasted text), 2026-12-04) gives HTTP 429 with "400 per minute from each unique IP". Plan rule: stay under 400 per minute **per token and per IP**.
    → Do not adopt the article's suggestion of 6 to 7 requests per second: that is 360 to 420 per minute, which can exceed the limit. Our target is about 1 to 2 requests per second, with retry and backoff.
 5. **Error responses, `Acknowledgement_MarketDocument`:** HTTP 200 with reason 999 = no matching data found; HTTP 400 with reason 999 = invalid query attributes or parameters; HTTP 401 = missing or invalid security token; HTTP 429 = rate limit (see item 4). 📄 ([Query Response](https://transparencyplatform.zendesk.com/hc/en-us/articles/15727773247124); read by the human (pasted text), 2026-12-04)
-   → Same source: all times in responses are UTC. For daily-type documents, such as energy prices (12.1.D), the response covers whole days.
+   → Same source: all times in responses are UTC. For daily-type documents, such as energy prices (12.1.D), the response covers whole days. 👁 2026-12-16: both confirmed (`A44` covers whole local days; `A65` and `A75` are clipped). Wrong parameters are not always 400: an unknown EIC code gave HTTP 200 + 999 (spec 003 T4).
 6. **License/attribution (partial):** name the ENTSO-E Transparency Platform as the source 📄 ([Terms of Use, 2018](https://eepublicdownloads.entsoe.eu/clean-documents/mc-documents/transparency-platform/ENTSOE_Transparency_Terms_Conditions.pdf), section 5). The current terms and the list of freely re-usable data were not read ❓ (spec 003)
 7. 👁 2026-12-03: `check-credentials` returned OK with the 30 s timeout (11:56:43Z, 11:57:53Z, 13:04:34Z). With the earlier 10 s timeout, two of four runs timed out.
 8. **Request parameters (note for spec 003):** `periodStart` and `periodEnd` use `yyyyMMddHHmm` in UTC; `curveType` defaults to `A03`, and `A01` is the fixed-block variant; a time interval is mandatory; parameter names are case-sensitive. Source: two Postman examples, read by the human (pasted text).
+
+### ENTSO-E recorder run (spec 003, T4)
+
+👁 **Observed on 2026-12-16 (about 20:05 to 20:08 UTC)** with the real token, for DE-LU, FR and ES and the
+dates named below. The recorder made 17 requests and exited 2: every file was written and one
+deliberate case came back differently (below). The raw bodies stay in the git-ignored
+`tests/fixtures/entsoe-raw/`; the 32 files of `tests/fixtures/entsoe/` are sanitized
+(`<quantity>` and `<price.amount>` are synthetic, D-27), so everything here is structure, codes,
+resolutions, curve types, roots, statuses and counts. No measured value is quoted. The recorder's
+check found the token in none of the 17 responses or 32 saved files, and gitleaks passed on the
+sanitized files. Decisions: `specs/003-entsoe-ingestion/requirements.md`, D-28 to D-34.
+
+| OQ | Answer | Evidence (case in `tests/fixtures/entsoe/`) |
+|---|---|---|
+| OQ-1 | **The three EIC codes and all three parameter sets return data.** DE-LU `10Y1001A1001A82H`, FR `10YFR-RTE------C`, ES `10YES-REE------0`, each also named back in the response's domain elements. `A65`: `processType=A16` and `outBiddingZone_Domain`. `A75`: `processType=A16` and `in_Domain` alone: the response holds the zone's generation series (`inBiddingZone_Domain.mRID`) **and** its consumption series (`outBiddingZone_Domain.mRID`, for example pumped storage). `A44`: `in_Domain` and `out_Domain` with the same code and `contract_MarketAgreement.type=A01`, no `processType`. Base URL accepted. **No provisional value needed correcting.** A wrong code is not an error (see "Deliberate cases") | `actual_load_{de_lu,fr,es}`, `generation_by_type_{de_lu,fr,es}`, `day_ahead_price_{de_lu,fr,es}` |
+| OQ-2 | **Every dataset and zone is `PT15M`** in December 2026. Curve type is **`A03` in every `TimeSeries`**; `A01` never appeared. `A03` series omit repeated points in all three datasets (per-series point counts below the `Period` length; some series publish one point for the whole day). A series can end early: the FR `B05` series in the out domain ends at 17:15 UTC and the in-domain `B05` series starts there. `A44` was not always 15-minute: for DE-LU, 2025-09-30 has one `PT60M` series (24 positions) next to `PT15M` ones, and from 2025-10-01 all series are `PT15M`. So **one document can mix resolutions** (5 `PT15M` and 1 `PT60M` Periods in that case). The unsaved 7-day `A75` probe had 19 `Period`s in 17 series: a `TimeSeries` can hold more than one `Period` | all data cases, `mtu_change_candidate_day_ahead_price_de_lu` |
+| OQ-3 | **No data = HTTP 200**, `Content-Type: text/xml`, no compression, root `Acknowledgement_MarketDocument` (namespace `urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0`), one `Reason` with `code` 999 and a `text` of the form "No matching data found for Data item &lt;item&gt; (&lt;domain&gt;) and interval &lt;start&gt;/&lt;end&gt;." Header elements: `mRID`, `createdDateTime`, sender and receiver, `received_MarketDocument.createdDateTime`, `Reason`. **An invalid parameter came back the same way**: see "Deliberate cases" | `no_data_actual_load_de_lu_2017`, `bad_request_actual_load_invalid_domain` |
+| OQ-4 | **No response echoes the token**, acknowledgements included (raw, URL-encoded and base64 forms searched in 17 responses and 32 files). None of the 16 saved bodies holds a `DOCTYPE` | every case; recorder line |
+| OQ-6 | **No paging**: every request, the 7-day `A75` probe included, was one document. Data responses are `gzip` (for example 197,666 bytes decoded, 13,031 on the wire); acknowledgements are not compressed. The 7-day `A75` probe for DE-LU: 1,324,196 bytes decoded, 91,450 on the wire, 17 `TimeSeries`, 9,894 points (not saved). Limits are D-26 | `*.meta.json` (`content_encoding`), recorder lines |
+| OQ-7 | **Every timestamp is UTC**, written `YYYY-MM-DDTHH:MMZ` (no seconds). On the 2026-10-25 clock change the local day is 25 hours: one `PT15M` `Period` of **100** positions from 22:00Z to 23:00Z next day, in `A65`, `A75` and `A44`. **`periodEnd` is exclusive** and **`A65` and `A75` responses are clipped to the requested period** (document interval = request). **`A44` responses cover whole local delivery days that overlap the request**: a request from 2026-12-15T00:00Z to 2026-12-16T00:00Z returned 2026-12-14T23:00Z to 2026-12-16T23:00Z (two days, the second only overlapping by one hour). **Future hours do come back**: asked on 2026-12-16 for 12-16 to 12-18, DE-LU returned the delivery day of 12-17 (to 12-17T23:00Z) and nothing for 12-18 | `dst_*`, `day_ahead_price_de_lu`, `day_ahead_price_de_lu_with_tomorrow`, `actual_load_*` |
+| OQ-10 | **`A65`**: one series, nothing to discriminate (`businessType` A04, `objectAggregation` A01). **`A75`**: the series is the production type (`MktPSRType/psrType`) **and the domain direction**: `inBiddingZone_Domain.mRID` is generation, `outBiddingZone_Domain.mRID` is consumption, and the same type appears in both (`B10` in DE-LU, FR and ES; `B25` in FR and ES; `B05` in FR), so a direction column is needed. **`A44`**: DE-LU has **two series per delivery day**, told apart only by `classificationSequence_AttributeInstanceComponent.position` (1 and 2); FR and ES have none. `auction.type` (A01), `businessType` (A62), `contract_MarketAgreement.type` (A01), currency (EUR) and price unit (MWH) never varied. `TimeSeries/mRID` is a running number per document (1, 2, 3, ...), not an identity. Element names: `quantity_Measure_Unit.name` (`MAW`) for `A65` and `A75`; `currency_Unit.name` and `price_Measure_Unit.name` for `A44`; `Point` holds `position` and `quantity` or `price.amount`. Keys: D-33 | `generation_by_type_*`, `day_ahead_price_de_lu`, `day_ahead_price_fr` |
+| OQ-8 (part) | Every data document has `revisionNumber` 1. Publication lag was not measured here (real run, AC-28) | headers |
+| OQ-13 | Licence and attribution (below) | — |
+
+**Why does `day_ahead_price_de_lu` have 382 values for one day?** It is not one day and not
+382 intervals. The request (2026-12-15) returned **two delivery days** (see OQ-7), and DE-LU has
+**two sequences** per day (OQ-10): 2 days x 2 sequences = **4 `TimeSeries`**, each with one
+`PT15M` `Period` of 96 positions. They publish 96 + 95 + 95 + 96 = **382 `Point`s**; the two missing
+positions are omitted by curve type `A03` (a point repeating the one before is not sent), and
+expand to 4 x 96 = **384 intervals**. Several resolutions are not involved in this file. The two
+sequences are different series: in the raw responses they agree at none of 192 intervals on an
+ordinary day (and at 1 of 100 on the clock-change day). What sequence 1 and 2 mean (two auctions?)
+is not stated in the responses and is not decided here: silver keeps both, and the gold spec must
+choose.
+
+**Deliberate cases.**
+- `no_data_actual_load_de_lu_2017` (DE-LU, 2017-01-01): **as expected**: HTTP 200 + root
+  `Acknowledgement_MarketDocument` + code 999.
+- `bad_request_actual_load_invalid_domain` (`outBiddingZone_Domain=NOT-AN-EIC`): **not as
+  expected**. HTTP 400 was expected; the answer was **HTTP 200**, the same acknowledgement shape,
+  code 999, and a `text` of the same form naming the unknown code in place of a real one.
+  Consequences (D-30): (1) the three-part no-data test of FR-10 (HTTP 200, root, code 999) classifies a
+  wrong code as no data, so a typo in an EIC code looks like a gap; the guard is the end-of-run
+  check of D-17 / D-23, which only a regular run has, so **a backfill with a wrong code succeeds
+  and writes nothing**. (2) **HTTP 400 with code 999 was not observed.** The rule "400 is never no
+  data" (FR-10, AC-40) stays as a defensive rule, tested on a hand-written body; what produces a 400
+  is not known (not tried: a malformed `periodStart`, a missing `documentType`). (3) The wording
+  "HTTP 400 + 999 means wrong parameters" of finding 5 holds at most for other kinds of wrong
+  parameter.
+
+**OQ-13 (licence), fixtures decided 2026-12-15 (specs/003 D-27); publication still open.** The free
+re-use status of A75, A65 and A44 is not confirmed from the official list of data available for free
+re-use (a secondary source says the 12.1.D day-ahead prices are not on it). So, conservatively, raw
+responses are not committed: the recorder writes them to the git-ignored `tests/fixtures/entsoe-raw/`,
+and `tests/tools/sanitize_entsoe_fixtures.py` makes the committed `tests/fixtures/entsoe/` with
+every `<quantity>` and `<price.amount>` replaced by a synthetic value in the same format. Structure,
+timestamps, resolutions, curve types, positions, domains and header elements are as received.
+Before anything is published (the public dashboard), read and cite here ENTSO-E's current terms of
+use and its list, check the three datasets, and record the attribution that results. The 2018 terms
+in finding 6 above are not enough.
 
 ## Open-Meteo (weather)
 
