@@ -134,7 +134,7 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 - [ ] AC-25 (D-12, D-15): Given a response holding a fake token in any of those forms, when the recorder processes it, then it fails and writes nothing.
 - [ ] AC-26 (D-14, FR-16): Given the refactor, when the unit and integration suites run, then all spec 002 tests pass with no change other than import paths, and the D-41 note in spec 002 is corrected.
 - [ ] AC-27 (D-15): Given the recorder fixtures, then each open question answered by them is recorded in `docs/sources.md` before the parser task starts (manual check).
-- [ ] AC-28 (D-15): Given a real regular run and its rerun, then rows, rerun counts, watermarks, publication lag and a token search over logs and bronze are recorded in `docs/sources.md` before the CLI task is merged (manual check).
+- [x] AC-28 (D-15): Given a real regular run and its rerun, then rows, rerun counts, watermarks, publication lag and a token search over logs and bronze are recorded in `docs/sources.md` before the CLI task is merged (manual check).
 - [ ] AC-29 (FR-17, FR-14, D-16): Given a regular run, when `A44` is requested, then the requests reach `end` plus 48 hours, the returned future intervals reach silver and `covered_through` is `end` minus 1 hour.
 - [ ] AC-30 (FR-17, D-16): Given a backfill, then no `A44` request goes past its window.
 - [ ] AC-31 (FR-18, D-17): Given a chunk with no data, in a regular run or a backfill, then its watermark is unchanged, or still absent; a later chunk of the same run that is disjoint from the watermark does not advance it.

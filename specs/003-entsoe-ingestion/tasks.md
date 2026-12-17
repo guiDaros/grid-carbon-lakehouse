@@ -30,7 +30,7 @@ Decided 2026-12-15 (replaces the ten-PR plan of 2026-12-10), amended 2026-12-17:
 - [x] T7a [7ac835d; PR2 merged in 5cf3a86] (~600, over the guideline: the write order is reviewed as one): `sources/entsoe/ingest.py`: dataset, zone and chunk order; UTF-8 check, bronze, parse, quarantine, D-51 guard with the `<dataset>/<zone>` label, silver, watermark only for a chunk with data, clipped to `end`; stop at the first technical failure; `pipeline_runs`. `RunError.detail` in `ops.py` (config values only). Tests with `respx` and local tables. — FR-5, FR-12, FR-14, FR-15, D-22, D-23, AC-6, AC-10, AC-11, AC-13, AC-14, AC-18, AC-19, AC-31, AC-36, AC-37, AC-38, AC-39, AC-40
 - [x] T7b [763326d; PR2 merged in 5cf3a86] (~400): end-of-run no-data check; `gridcarbon ingest entsoe [--start --end]` in `cli.py` with log context; `CLAUDE.md` "Commands" line. — FR-1, FR-2, FR-18, NFR-4, AC-2, AC-20, AC-32, AC-33
 - [x] T8 [763326d; PR2 merged in 5cf3a86] (~350): end-to-end tests on fixtures, local and twice over `az://`; token search over every table and log. — NFR-5, AC-1, AC-15, AC-23, AC-24, AC-26, AC-29, AC-30
-- [ ] HUMAN STEP (in PR3, after T9): real run with the real token: backfill of 1 day, regular run, rerun. Rows per pair, rerun counts, watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`, "ENTSO-E real run (spec 003)", which T9 prepared with the questions and a placeholder. — AC-28 (manual)
+- [x] HUMAN STEP (in PR3, after T9): real run with the real token: backfill of 1 day, regular run, rerun. Rows per pair, rerun counts, watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`, "ENTSO-E real run (spec 003)", which T9 prepared with the questions and a placeholder. Done 2026-12-17: three runs, exit 0, 0, 0; results in that section. — AC-28 (manual)
 - [x] T9 [pending commit] (~250): `docs/sources.md` (ENTSO-E findings, D-26 sources; the one-year range limit recorded as a secondary source, not verified, low risk with 7-day chunks; the Python XML-security question closed as moot, D-31; the real-run section prepared), `docs/design-doc.md` (dataset names, resolution in silver), `docs/runbook.md` (new: manual procedure for a long upstream outage), `README.md` (how to run, where data lands, known limitations, licence note D-27), `design.md` "not verified" list cleaned up, AC status table in this file; rewrite of `docs/adr/0005` by Claude Code from the specs (no manual rewrite; ADR-0005's natural-key example gains `resolution`). — D-9, D-20, D-24
 
 **Manual acceptance criteria:** AC-27 (HUMAN STEP after T4) and AC-28 (HUMAN STEP in PR3).
@@ -68,7 +68,7 @@ As of 2026-12-17, after PR2 (merged in `5cf3a86`). "Done" means the test or manu
 | AC-25 | [x] | Full | `test_record_entsoe_fixtures.py::test_echoed_token_fails_and_writes_nothing`, `test_token_in_a_response_header_fails_and_writes_nothing`, `test_token_in_the_metadata_to_be_saved_is_refused` |
 | AC-26 | [x] | Full | Spec 002 unit and integration suites pass with import-only changes (T1a [498df40], T1b [e345a43], T1c [28d7a2b]); the D-41 note in `specs/002-eia-ingestion/design.md` was corrected in T1a. No single named test: the proof is the unchanged suites |
 | AC-27 | [x] | Manual | Done 2026-12-16: `docs/sources.md`, "ENTSO-E recorder run" (OQ-1 to OQ-4, OQ-6, OQ-7, OQ-10); D-28 to D-34 |
-| AC-28 | [ ] | Pending | Manual real run, moved to PR3 (the human runs it). Results go to `docs/sources.md`, "ENTSO-E real run (spec 003)". **Placeholder: not run.** |
+| AC-28 | [x] | Manual, done | Real run on 2026-12-17 (backfill, regular run, rerun; exit 0, 0, 0; 9 requests each; 9 watermarks; quarantine 0; token absent). Results in `docs/sources.md`, "ENTSO-E real run (spec 003)". |
 | AC-29 | [x] | Full | ingest `test_a_regular_run_reaches_48_hours_past_end_but_covers_only_up_to_end`; planner `test_regular_day_ahead_runs_to_end_plus_48h_and_the_others_to_end`, `test_second_day_ahead_chunk_of_a_regular_run_never_moves_coverage_past_end_minus_1h`; e2e (`end` + 48 h in the requests) |
 | AC-30 | [x] | Full | planner `test_backfill_day_ahead_never_goes_past_the_effective_window`; e2e (every `periodEnd` equals the backfill end) |
 | AC-31 | [x] | Full | ingest `test_a_no_data_chunk_leaves_a_later_disjoint_chunk_from_moving_the_watermark` |
@@ -82,7 +82,7 @@ As of 2026-12-17, after PR2 (merged in `5cf3a86`). "Done" means the test or manu
 | AC-39 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (case `period-without-resolution`: bronze kept); parser `test_an_unusable_period_header_fails_the_chunk` (both `timeInterval` and `resolution`) |
 | AC-40 | [x] | Full, hand-written body | client `test_http_400_with_code_999_is_a_failed_request`; documents `test_an_acknowledgement_with_code_999_is_no_data`; ingest case `http-400`. HTTP 400 with code 999 was never observed (D-30): this half stays a defensive rule |
 
-Totals: 40 criteria: 39 fully proven by tests or manually done (AC-27 is the manual one), 1 pending (AC-28). No partial criterion is left.
+Totals: 40 criteria: 40 fully proven by tests or manually done (AC-27 and AC-28 are the manual ones). None is pending and no partial criterion is left.
 
 ## Done when
 - [ ] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks
