@@ -31,7 +31,7 @@ run"; decisions D-28 to D-34), and what is still not verified. "Case" is a file 
 | 400 requests per minute; one year per request | Documented, not observed (D-26). The two pages disagree on token or IP; both are binding. The one-year limit is from a secondary source. |
 | What sequences 1 and 2 of DE-LU `A44` mean | **Not known.** Two different series for every interval; silver keeps both (D-33). |
 | What produces HTTP 400 | **Not known.** A wrong EIC code does not. |
-| The Python XML-security page | **Not read** (below). |
+| The Python XML-security page | **Not read, and moot** (2026-12-17): a body with a `DOCTYPE` is refused before parsing, so no entity is ever defined (D-31); see "XML parsing". |
 
 ## Components & files
 
@@ -168,12 +168,13 @@ Observed locally on 2026-12-10, Python 3.12.16 with Expat 2.9.0, Windows:
 | External entity pointing at a local file | `ParseError: undefined entity`; the file is not read |
 | External DTD reference | Parsed; the probe does not prove that nothing was fetched |
 
-So amplification is capped, not prevented. The Python documentation page for XML security
-(<https://docs.python.org/3.12/library/xml.html#xml-security>) was **still not read** in the parser
-task (T5a ran without network access); a human or a later session reads it and records what it says here. Hardening, in our code: a body containing
-`<!DOCTYPE` fails the chunk before parsing, which removes entity definitions altogether. That
-ENTSO-E sends none was checked by the recorder: none of the 16 saved bodies holds a `DOCTYPE` (D-31). Tests run the external-entity and amplification
-probes, so a runtime with an older Expat fails CI.
+So amplification is capped, not prevented, by Expat alone. The Python documentation page for XML
+security (<https://docs.python.org/3.12/library/xml.html#xml-security>) was never read, and
+**the question is closed as moot (2026-12-17)**: in our code a body containing `<!DOCTYPE` fails the
+chunk before parsing, which removes entity definitions altogether, so none of the probes above can
+reach the parser. That ENTSO-E sends none was checked by the recorder: none of the 16 saved bodies
+holds a `DOCTYPE` (D-31). `test_entsoe_documents.py` runs the billion-laughs, external-entity and
+external-DTD bodies through the refusal (`test_a_doctype_is_refused_before_parsing`).
 
 **Reading a document.** `documents.parse_root` refuses a body that is not strict UTF-8, holds a
 `DOCTYPE` or is not well-formed XML. The root's local name must be the dataset's expected market
@@ -457,7 +458,8 @@ never print a URL or body. Windows are one day, so that files stay small:
 It reports resolutions, curve types, series header elements and any `DOCTYPE` (OQ-4: echo result).
 
 **Real run (AC-28).** A backfill, a regular run and a rerun; rows per pair, rerun counts,
-watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`.
+watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`, "ENTSO-E
+real run (spec 003)", where T9 prepared the questions. The human runs it in PR3 (moved from PR2, 2026-12-17).
 
 ## Open questions
 
@@ -471,7 +473,7 @@ watermarks, publication lag and a token search over logs and bronze go to `docs/
 | OQ-7 | UTC across DST; clipping or whole days | Decided, D-32 |
 | OQ-8 | Revisions and publication lag | Open: real run; `revisionNumber` was 1 in every recorded document |
 | OQ-10 | Natural keys | Decided, D-33 |
-| OQ-12 | XML parser | Proposed here: standard library; confirmed when this design is approved |
+| OQ-12 | XML parser | Decided: standard library (design approved 2026-12-10); the Python XML-security page is moot because `DOCTYPE` is refused |
 | OQ-13 | Terms of use | Fixtures decided (D-27, 2026-12-15): raw responses not committed, synthetic values. Human read before anything is published |
 
 ## Decisions added during implementation
@@ -501,11 +503,13 @@ Choices made while writing the code; none changes a decision.
   `RunError.detail`. It sits after the `with httpx.Client()` block inside the same `try`, so it is
   recorded like any failure, with the counts of what was committed, and a technical failure never
   reaches it.
+- `_failure_detail` adds the quarantine share (route name and counts) to `RunError.detail` for a `QuarantineShareError`, so that `pipeline_runs.error_summary` names the dataset, zone and share (AC-14, added in PR3).
 - `cli.py` has one `_run_ingest_command` for both `ingest` commands (window parsing, exit codes 0, 1
   and 130); each command only says how to call its `run_ingest` and which `error_fields` is safe.
 
 ## Related ADRs
 
 0001 (Delta, protocol), 0005 (late and revised data), 0009 (single writer), 0010 (ops in Delta),
-0011 (storage URIs), 0012 (logging). No new ADR is proposed. ADR-0005's natural-key example gains
-`resolution` here; the ADR is not edited.
+0011 (storage URIs), 0012 (logging). No new ADR is proposed. ADR-0005 was rewritten from specs 002
+and 003 in PR3 (T9, 2026-12-17), at the human's request; its natural-key example now includes
+`resolution`.

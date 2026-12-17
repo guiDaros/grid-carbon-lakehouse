@@ -145,6 +145,8 @@ Still open:
 6. **License/attribution (partial):** name the ENTSO-E Transparency Platform as the source 📄 ([Terms of Use, 2018](https://eepublicdownloads.entsoe.eu/clean-documents/mc-documents/transparency-platform/ENTSOE_Transparency_Terms_Conditions.pdf), section 5). The current terms and the list of freely re-usable data were not read ❓ (spec 003)
 7. 👁 2026-12-03: `check-credentials` returned OK with the 30 s timeout (11:56:43Z, 11:57:53Z, 13:04:34Z). With the earlier 10 s timeout, two of four runs timed out.
 8. **Request parameters (note for spec 003):** `periodStart` and `periodEnd` use `yyyyMMddHHmm` in UTC; `curveType` defaults to `A03`, and `A01` is the fixed-block variant; a time interval is mandatory; parameter names are case-sensitive. Source: two Postman examples, read by the human (pasted text).
+9. **Range limit: one year per request** for generation (`A75`), load (`A65`) and day-ahead prices (`A44`). ❓ **Secondary source only:** the apis.io rate-limit profile; the human did not read it in ENTSO-E's official documentation, and the recorder did not test it (the longest request was 7 days). Risk is low: the pipeline never asks for more than 7 days at a time (chunks of at most 7 days, specs/003 D-26 and FR-5). If a later backfill tool uses longer ranges, check the official page first.
+10. **Python XML parsing (specs/003, OQ-12): closed as moot.** The parser is the standard library `xml.etree.ElementTree`. The Python documentation page on XML security was never read (❓, and it no longer needs to be): the pipeline refuses any body that contains `<!DOCTYPE` before it is parsed, so no entity or DTD is ever defined, and ENTSO-E sends none (none of the 16 recorded bodies holds one, D-31). The local probes of 2026-12-10 (billion laughs, external entity, external DTD) are now tests that assert the refusal: `tests/unit/test_entsoe_documents.py::test_a_doctype_is_refused_before_parsing` and `test_a_doctype_hidden_behind_an_acknowledgement_root_is_refused`. `defusedxml` is not added.
 
 ### ENTSO-E recorder run (spec 003, T4)
 
@@ -205,6 +207,55 @@ timestamps, resolutions, curve types, positions, domains and header elements are
 Before anything is published (the public dashboard), read and cite here ENTSO-E's current terms of
 use and its list, check the three datasets, and record the attribution that results. The 2018 terms
 in finding 6 above are not enough.
+
+## ENTSO-E real run (spec 003)
+
+**Status: not run.** This section is prepared by T9 and filled in by the human after the real run (AC-28, `specs/003-entsoe-ingestion/tasks.md`). Everything below the questions is a placeholder; nothing here has been observed. Use a throwaway storage root (a local path or Azurite), not a shared one, and do not paste the token, a URL with a token, or raw bodies here; this file holds counts, codes and times only.
+
+**Commands** (the token is in the environment, never on the command line):
+
+```bash
+export GRIDCARBON_STORAGE_URI=<throwaway root>
+uv run gridcarbon check-credentials                      # one request per source
+# 1. backfill of one recent day (UTC, exact hours, [start, end); end not after the current hour)
+uv run gridcarbon ingest entsoe --start <day>T00:00Z --end <day+1>T00:00Z
+# 2. regular run, at least one hour later
+uv run gridcarbon ingest entsoe
+# 3. the same regular run again, within the same hour
+uv run gridcarbon ingest entsoe
+# 4. token absent (unset the variable in that shell only)
+uv run gridcarbon ingest entsoe
+```
+
+**Questions to answer**
+
+| # | Question | How to find out |
+|---|---|---|
+| 1 | Exit code of each of the four runs. Expected: 0, 0, 0, 1 (step 4 names `ENTSOE_API_TOKEN` and makes no request). If a regular run exits 1 with "no data for ...", which pair and which dataset? A pair with no data over its whole window is also what a wrong EIC code looks like (D-30). | Shell exit code; stderr; `ops/pipeline_runs` (`status`, `error_summary`, `route_counts`) |
+| 2 | Rows in silver per dataset and zone, and for `generation_by_type` per `direction`, for `day_ahead_price` per `sequence` (DE-LU: 1 and 2; FR, ES: none) and for every table per `resolution`. Does any hour exist in more than one resolution (D-9, D-20)? | Read the silver tables (delta-rs or DuckDB `delta_scan`), group by the key columns |
+| 3 | Watermarks after each run: `covered_through` per (dataset, zone). Expected: run `end` minus 1 hour for all nine after step 2; `A44` not beyond it although its rows reach `end` plus 48 hours (D-16). | Read `ops/watermarks` |
+| 4 | Rerun (step 3): `inserted` and `updated` per dataset equal 0, and silver, quarantine and watermarks have no new commit (NFR-7). Bronze and `pipeline_runs` do grow. | `route_counts` of the run; table versions before and after |
+| 5 | Quarantine: any rows, and the share per chunk (limit 5%, D-5). Any `empty_zones` in a backfill (D-35)? | Quarantine tables; `route_counts` |
+| 6 | Publication lag per dataset and zone: run time minus the latest `period_start_utc` that is not in the future. Does it fit inside the 72 h re-pull (002 OQ-20, ADR-0005)? Does `A44` already hold tomorrow's delivery day, and at what hour of the day did it appear? | Silver, per pair, at the run time of step 2 |
+| 7 | Revisions (OQ-8): is `revision_count` above 0 for any row after step 3 or after a run on a later day? Is `revisionNumber` still 1 in the raw bodies? | Silver; bronze payload header (do not paste bodies) |
+| 8 | Requests per run, run time and the largest response (1.3 MB per 7-day `A75` chunk was recorded, D-34). Any HTTP 429 or retry in the logs? | Log lines (`run_id`, counts); never log URLs |
+| 9 | Token search: the token (raw, URL-encoded, base64) is in no log, no bronze payload, no table and no `error_summary`. | The same search as spec 002 T10 (script or `grep` over the saved logs and a read of the bronze table); record the exit codes |
+
+**Results** (placeholder; replace when run):
+
+| Item | Result |
+|---|---|
+| Date and time (UTC), storage, code version (commit) | |
+| Exit codes (steps 1 to 4) | |
+| Silver rows per dataset, zone, direction, sequence, resolution | |
+| Watermarks after step 2 and after step 3 | |
+| Rerun counts and new commits | |
+| Quarantine | |
+| Publication lag per dataset and zone | |
+| Revisions | |
+| Requests, duration, retries | |
+| Token search | |
+| Anything unexpected | |
 
 ## Open-Meteo (weather)
 

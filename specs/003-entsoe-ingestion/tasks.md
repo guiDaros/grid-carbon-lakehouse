@@ -2,13 +2,13 @@
 
 ## PR grouping
 
-Decided 2026-12-15 (replaces the ten-PR plan of 2026-12-10): three PRs. Task numbers are unchanged; where this differs from "one PR per task" below, this section applies.
+Decided 2026-12-15 (replaces the ten-PR plan of 2026-12-10), amended 2026-12-17: three PRs. Task numbers are unchanged; where this differs from "one PR per task" below, this section applies.
 
 | PR | Tasks | Notes |
 |---|---|---|
 | PR1 | T4 + HUMAN STEP + T5a + T5b | Recorder and sanitizer, the real run, OQ answers and silver keys, then the parser |
-| PR2 | T6a + T6b + T7a + T7b + T8 + HUMAN real run | Writers, orchestration, end-of-run no-data check, CLI, end-to-end. One review stop after T7a. The real run happens before merge |
-| PR3 | T9 | Docs, AC status table, runbook note, plus a rewrite of `docs/adr/0005` by Claude Code from the specs (no manual rewrite) |
+| PR2 | T6a + T6b + T7a + T7b + T8 | Writers, orchestration, end-of-run no-data check, CLI, end-to-end. One review stop after T7a. Merged in 5cf3a86. The HUMAN real run moved to PR3 (2026-12-17) |
+| PR3 | T9 + HUMAN real run | Docs, AC status table, runbook note, a rewrite of `docs/adr/0005` by Claude Code from the specs (no manual rewrite), and the real run with the real token (moved from PR2; the human runs it, results go to `docs/sources.md`, "ENTSO-E real run (spec 003)") |
 
 > Implement one task at a time, one PR per task. Each task leaves CI green and includes its tests.
 > Tick the box and add the commit hash when done.
@@ -25,15 +25,64 @@ Decided 2026-12-15 (replaces the ten-PR plan of 2026-12-10): three PRs. Task num
 - [x] HUMAN STEP (after T4) [done 2026-12-16; findings in `docs/sources.md`, "ENTSO-E recorder run"]: Guilherme runs the recorder with the real token (raw files stay local), runs the sanitizer, runs gitleaks on `tests/fixtures/entsoe/`, records the findings in `docs/sources.md` and commits the sanitized fixtures only. Answers OQ-1 to OQ-4, OQ-7 and OQ-10. Then `design.md` and `requirements.md` are updated with the answers and the silver keys are fixed. T5a and later tasks depend on it. — AC-27 (manual)
 - [x] T5a [845a8b6] (~450): `sources/entsoe/parser.py`, structure: `Period` header, `A01` and `A03` checks, `A03` expansion, interval times, mixed resolutions. Pure. Tests on fixtures and hand-written XML. Needs the HUMAN STEP. — FR-8, FR-9, FR-19 (partial), D-25, AC-8, AC-9, AC-34, AC-35, AC-39 (partial)
 - [x] T5b [845a8b6] (~450): `models.py`, series header (direction, sequence), point validation, duplicates by silver key, quarantine records with their series header, published-point counts. Pure. Tests on fixtures. — FR-11, FR-12, D-19, D-21, AC-12 (partial), AC-17 (partial), AC-36 (partial)
-- [x] T6a [pending commit] (~300): `sources/entsoe/writers.py`: bronze append and quarantine through the shared module. Unit tests: payload bytes round-trip, no token in `params`, rerun appends bronze only. — FR-6, AC-7
-- [x] T6b [pending commit] (~400): silver schemas and `MERGE` for the three datasets with the fixed keys and revision metadata. Unit tests: same window twice, revision, negative price, two resolutions at one start. — FR-7, FR-13, NFR-7, AC-15 (partial), AC-16, AC-17
-- [x] T7a [pending commit] (~600, over the guideline: the write order is reviewed as one): `sources/entsoe/ingest.py`: dataset, zone and chunk order; UTF-8 check, bronze, parse, quarantine, D-51 guard with the `<dataset>/<zone>` label, silver, watermark only for a chunk with data, clipped to `end`; stop at the first technical failure; `pipeline_runs`. `RunError.detail` in `ops.py` (config values only). Tests with `respx` and local tables. — FR-5, FR-12, FR-14, FR-15, D-22, D-23, AC-6, AC-10, AC-11, AC-13, AC-14, AC-18, AC-19, AC-31, AC-36, AC-37, AC-38, AC-39, AC-40
-- [x] T7b [pending commit] (~400): end-of-run no-data check; `gridcarbon ingest entsoe [--start --end]` in `cli.py` with log context; `CLAUDE.md` "Commands" line. — FR-1, FR-2, FR-18, NFR-4, AC-2, AC-20, AC-32, AC-33
-- [x] T8 [pending commit] (~350): end-to-end tests on fixtures, local and twice over `az://`; token search over every table and log. — NFR-5, AC-1, AC-15, AC-23, AC-24, AC-26, AC-29, AC-30
-- [ ] HUMAN STEP (in PR2, before merge): real run with the real token: backfill of 1 day, regular run, rerun. Rows per pair, rerun counts, watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`. — AC-28 (manual)
-- [ ] T9 (~250): `docs/sources.md` (ENTSO-E findings, D-26 sources), `docs/design-doc.md` (dataset names, resolution in silver), `docs/runbook.md` (new: manual procedure for a long upstream outage), `README.md` known limitations, AC status table in this file; rewrite of `docs/adr/0005` by Claude Code from the specs (no manual rewrite; ADR-0005's natural-key example gains `resolution`). Note: the one-year range limit (D-26) comes from a secondary source (apis.io rate-limit profile); it is not verified; low risk with 7-day chunks. Record it in `docs/sources.md` as secondary. — D-9, D-20, D-24
+- [x] T6a [7ac835d; PR2 merged in 5cf3a86] (~300): `sources/entsoe/writers.py`: bronze append and quarantine through the shared module. Unit tests: payload bytes round-trip, no token in `params`, rerun appends bronze only. — FR-6, AC-7
+- [x] T6b [7ac835d; PR2 merged in 5cf3a86] (~400): silver schemas and `MERGE` for the three datasets with the fixed keys and revision metadata. Unit tests: same window twice, revision, negative price, two resolutions at one start. — FR-7, FR-13, NFR-7, AC-15 (partial), AC-16, AC-17
+- [x] T7a [7ac835d; PR2 merged in 5cf3a86] (~600, over the guideline: the write order is reviewed as one): `sources/entsoe/ingest.py`: dataset, zone and chunk order; UTF-8 check, bronze, parse, quarantine, D-51 guard with the `<dataset>/<zone>` label, silver, watermark only for a chunk with data, clipped to `end`; stop at the first technical failure; `pipeline_runs`. `RunError.detail` in `ops.py` (config values only). Tests with `respx` and local tables. — FR-5, FR-12, FR-14, FR-15, D-22, D-23, AC-6, AC-10, AC-11, AC-13, AC-14, AC-18, AC-19, AC-31, AC-36, AC-37, AC-38, AC-39, AC-40
+- [x] T7b [763326d; PR2 merged in 5cf3a86] (~400): end-of-run no-data check; `gridcarbon ingest entsoe [--start --end]` in `cli.py` with log context; `CLAUDE.md` "Commands" line. — FR-1, FR-2, FR-18, NFR-4, AC-2, AC-20, AC-32, AC-33
+- [x] T8 [763326d; PR2 merged in 5cf3a86] (~350): end-to-end tests on fixtures, local and twice over `az://`; token search over every table and log. — NFR-5, AC-1, AC-15, AC-23, AC-24, AC-26, AC-29, AC-30
+- [ ] HUMAN STEP (in PR3, after T9): real run with the real token: backfill of 1 day, regular run, rerun. Rows per pair, rerun counts, watermarks, publication lag and a token search over logs and bronze go to `docs/sources.md`, "ENTSO-E real run (spec 003)", which T9 prepared with the questions and a placeholder. — AC-28 (manual)
+- [x] T9 [pending commit] (~250): `docs/sources.md` (ENTSO-E findings, D-26 sources; the one-year range limit recorded as a secondary source, not verified, low risk with 7-day chunks; the Python XML-security question closed as moot, D-31; the real-run section prepared), `docs/design-doc.md` (dataset names, resolution in silver), `docs/runbook.md` (new: manual procedure for a long upstream outage), `README.md` (how to run, where data lands, known limitations, licence note D-27), `design.md` "not verified" list cleaned up, AC status table in this file; rewrite of `docs/adr/0005` by Claude Code from the specs (no manual rewrite; ADR-0005's natural-key example gains `resolution`). — D-9, D-20, D-24
 
-**Manual acceptance criteria:** AC-27 (HUMAN STEP after T4) and AC-28 (HUMAN STEP in T8).
+**Manual acceptance criteria:** AC-27 (HUMAN STEP after T4) and AC-28 (HUMAN STEP in PR3).
+
+## AC status
+
+As of 2026-12-17, after PR2 (merged in `5cf3a86`). "Done" means the test or manual check exists and passes; `requirements.md` is not edited, so its boxes stay as they are. "Full" means the whole criterion is asserted; "Partial" names what is not. Test names are in `tests/unit/` and `tests/integration/`; `ingest` = `test_entsoe_ingest.py`, `e2e` = `test_entsoe_e2e.py` (local lake and Azurite, both parameters), `planner` = `test_entsoe_planner.py`, `client` = `test_entsoe_client.py`, `cli` = `test_cli_ingest_entsoe.py`, `parser` = `test_entsoe_parser.py`, `records` = `test_entsoe_parser_records.py`, `writers` = `test_entsoe_writers.py`, `silver` = `test_entsoe_silver.py` (integration), `wm` = `test_ops_watermarks.py`.
+
+| AC | Done | Proof | Evidence |
+|---|---|---|---|
+| AC-1 | [x] | Full | e2e `test_backfill_regular_rerun_revision_and_no_data`; ingest `test_a_backfill_of_the_recorded_day_is_ingested`; `test_entsoe_config.py::test_request_params_per_dataset` |
+| AC-2 | [x] | Full | cli `test_bad_arguments_exit_one_before_any_request`, `test_an_end_one_hour_past_the_current_hour_fails_and_the_current_hour_is_accepted`; planner `test_backfill_bounds_not_on_an_exact_hour_are_rejected` |
+| AC-3 | [x] | Full | planner `test_backfill_effective_window_is_padded_72h_before_start`; cli `test_a_backfill_logs_the_requested_and_the_effective_window` (`requested_start` / `requested_end` and the effective `window_start` / `window_end` on every chunk line; none in a regular run); e2e `assert_json_log_lines` |
+| AC-4 | [x] | Full | planner `test_regular_start_is_coverage_plus_1h_capped_at_end_minus_72h`, `test_regular_start_uses_the_minimum_coverage_over_datasets_and_zones`, `test_regular_with_one_pair_missing_fails_and_names_that_pair`, `test_regular_with_two_pairs_missing_names_both` |
+| AC-5 | [x] | Full | planner `test_regular_gap_of_exactly_7_days_is_accepted`, `test_regular_gap_of_7_days_plus_1h_fails_and_asks_for_a_backfill`; ingest `test_a_regular_run_with_a_gap_over_7_days_makes_no_request_and_writes_nothing` (respx call count 0; bronze, silver, quarantine empty; watermarks unchanged) |
+| AC-6 | [x] | Full | ingest `test_a_failed_second_chunk_keeps_the_first_and_writes_nothing_of_the_second` |
+| AC-7 | [x] | Full | writers `test_bronze_payload_round_trips_the_body_and_params_hold_no_token`; ingest `test_bronze_rows_hold_the_request_without_the_token`, `test_a_gzip_response_is_stored_decoded` |
+| AC-8 | [x] | Full | parser `test_mixed_resolutions_keep_their_own_resolution_and_are_not_aggregated`, `test_one_start_in_two_resolutions_gives_two_rows`; writers `test_two_resolutions_at_one_start_are_two_rows`; ingest `test_a_mixed_resolution_document_keeps_both_resolutions` |
+| AC-9 | [x] | Full | parser `test_a03_forward_fills_to_the_declared_end_and_never_beyond`, `test_a03_fill_stops_at_the_end_of_each_period` |
+| AC-10 | [x] | Full | ingest `test_a_no_data_chunk_writes_bronze_only_and_a_backfill_notes_the_empty_pair`, `test_a_no_data_chunk_makes_no_write_after_bronze`, `test_a_backfill_with_no_data_anywhere_still_succeeds` |
+| AC-11 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (cases `other-acknowledgement`, `http-400`); client `test_http_400_with_code_999_is_a_failed_request` |
+| AC-12 | [x] | Full | records `test_exact_duplicates_collapse_to_one_row_and_are_not_quarantined`, `test_conflicting_duplicates_are_withheld_and_each_point_behind_them_is_quarantined_once`; ingest `test_exactly_5_percent_quarantined_succeeds` |
+| AC-13 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (cases `cut-off-xml`, `wrong-root`, `other-acknowledgement`) |
+| AC-14 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (case `over-5-percent`: bronze and quarantine written, silver and watermark not), `test_exactly_5_percent_quarantined_succeeds`; cli `test_the_quarantine_share_reaches_the_run_summary_and_the_output` (dataset, zone and `3 of 40 ... 7.5%` in `pipeline_runs.error_summary` and in the CLI error line). `_failure_detail` adds the share to the summary |
+| AC-15 | [x] | Full | e2e `test_backfill_regular_rerun_revision_and_no_data`; silver `test_insert_rerun_and_revision`; ingest `test_a_rerun_of_the_same_window_adds_no_commit_to_silver_quarantine_or_watermarks`; writers `test_insert_then_the_same_window_again_changes_nothing` |
+| AC-16 | [x] | Full | silver `test_insert_rerun_and_revision`; ingest `test_a_revised_value_updates_one_row_and_counts_a_revision`; writers `test_a_revised_value_updates_one_row_and_keeps_the_rest` |
+| AC-17 | [x] | Full | writers `test_a_negative_price_reaches_silver_unchanged`; silver `test_a_negative_price_and_both_sequences_survive_the_merge` |
+| AC-18 | [x] | Full | ingest `test_a_backfill_of_the_recorded_day_is_ingested` (source, route, respondent), `test_two_chunks_advance_the_watermark_contiguously`; wm `test_routes_and_sources_have_their_own_watermarks` |
+| AC-19 | [x] | Full | wm `test_an_older_or_repeated_chunk_never_regresses_and_writes_nothing`, `test_a_disjoint_backfill_warns_with_both_values_and_does_not_advance`, `test_a_concurrent_newer_value_forces_a_reread_and_is_kept`; integration `test_ops.py::test_two_writers_of_one_watermark_keep_the_newer_value` |
+| AC-20 | [x] | Full | e2e `test_backfill_regular_rerun_revision_and_no_data` (seven runs, one failed, one `pipeline_runs` row each); cli `test_a_regular_run_with_an_empty_pair_exits_one_naming_it` |
+| AC-21 | [x] | Full | client `test_a_burst_of_requests_starts_at_most_once_per_second`, `test_retries_are_throttled_too`, `test_the_throttle_waits_only_for_the_rest_of_the_second` |
+| AC-22 | [x] | Full | client `test_429_then_200_succeeds`, `test_a_server_error_then_200_succeeds`, `test_a_timeout_or_connection_error_then_200_succeeds`, `test_http_401_fails_without_a_retry`, `test_any_other_status_fails_without_a_retry`, `test_the_request_has_a_timeout_and_follows_no_redirect` |
+| AC-23 | [x] | Full | e2e `assert_no_token` over bronze, silver, quarantine, `pipeline_runs`, watermarks and output of seven runs, one failed; cli `test_a_transport_error_quoting_the_url_leaks_nothing`; client `test_exhausted_connection_errors_leak_nothing` |
+| AC-24 | [x] | Full | e2e `test_a_response_echoing_the_token_aborts_the_chunk_and_writes_nothing` (raw, URL-encoded, base64); client `test_an_echoed_token_aborts_whatever_the_status`, `test_an_echo_on_a_later_attempt_aborts` |
+| AC-25 | [x] | Full | `test_record_entsoe_fixtures.py::test_echoed_token_fails_and_writes_nothing`, `test_token_in_a_response_header_fails_and_writes_nothing`, `test_token_in_the_metadata_to_be_saved_is_refused` |
+| AC-26 | [x] | Full | Spec 002 unit and integration suites pass with import-only changes (T1a [498df40], T1b [e345a43], T1c [28d7a2b]); the D-41 note in `specs/002-eia-ingestion/design.md` was corrected in T1a. No single named test: the proof is the unchanged suites |
+| AC-27 | [x] | Manual | Done 2026-12-16: `docs/sources.md`, "ENTSO-E recorder run" (OQ-1 to OQ-4, OQ-6, OQ-7, OQ-10); D-28 to D-34 |
+| AC-28 | [ ] | Pending | Manual real run, moved to PR3 (the human runs it). Results go to `docs/sources.md`, "ENTSO-E real run (spec 003)". **Placeholder: not run.** |
+| AC-29 | [x] | Full | ingest `test_a_regular_run_reaches_48_hours_past_end_but_covers_only_up_to_end`; planner `test_regular_day_ahead_runs_to_end_plus_48h_and_the_others_to_end`, `test_second_day_ahead_chunk_of_a_regular_run_never_moves_coverage_past_end_minus_1h`; e2e (`end` + 48 h in the requests) |
+| AC-30 | [x] | Full | planner `test_backfill_day_ahead_never_goes_past_the_effective_window`; e2e (every `periodEnd` equals the backfill end) |
+| AC-31 | [x] | Full | ingest `test_a_no_data_chunk_leaves_a_later_disjoint_chunk_from_moving_the_watermark` |
+| AC-32 | [x] | Full | ingest `test_a_regular_run_with_empty_pairs_fails_at_the_end_naming_each`, `test_day_ahead_rows_at_or_after_end_are_stored_but_are_not_data`, `test_a_chunk_that_spans_end_with_rows_only_after_it_does_not_advance_the_watermark`; cli `test_a_regular_run_with_an_empty_pair_exits_one_naming_it` |
+| AC-33 | [x] | Full | ingest `test_a_regular_run_whose_last_hours_are_missing_succeeds` |
+| AC-34 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (case `a01-missing-point`); parser `test_a01_with_a_wrong_point_set_fails_the_chunk` |
+| AC-35 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (case `a03-without-position-1`); parser `test_a03_violations_fail_the_chunk`, `test_position_zero_is_outside_the_period` |
+| AC-36 | [x] | Full | records `test_the_share_is_computed_on_published_points_not_intervals`, `test_an_invalid_header_adds_all_its_points_to_the_share` |
+| AC-37 | [x] | Full | ingest `test_a_technical_failure_is_not_replaced_by_the_no_data_check`, `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (one request only) |
+| AC-38 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (case `not-utf8`: no bronze); writers `test_bronze_refuses_a_body_that_is_not_utf8` |
+| AC-39 | [x] | Full | ingest `test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps` (case `period-without-resolution`: bronze kept); parser `test_an_unusable_period_header_fails_the_chunk` (both `timeInterval` and `resolution`) |
+| AC-40 | [x] | Full, hand-written body | client `test_http_400_with_code_999_is_a_failed_request`; documents `test_an_acknowledgement_with_code_999_is_no_data`; ingest case `http-400`. HTTP 400 with code 999 was never observed (D-30): this half stays a defensive rule |
+
+Totals: 40 criteria: 39 fully proven by tests or manually done (AC-27 is the manual one), 1 pending (AC-28). No partial criterion is left.
 
 ## Done when
 - [ ] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks
