@@ -405,8 +405,13 @@ def _require_data(planned: Plan, with_data: set[tuple[str, str]]) -> None:
 
 
 def _failure_detail(position: _Position | None, error: BaseException) -> str | None:
-    """Config-only text for `RunError.detail`: the zone of a failed chunk, or the empty pairs."""
+    """Config-only text for `RunError.detail`: the zone of a failed chunk, or the empty pairs.
+
+    For a quarantine share over the limit it adds the share (route name and counts only, AC-14).
+    """
     if position is not None:
+        if isinstance(error, QuarantineShareError):
+            return f"{position.detail()}; {error}"
         return position.detail()
     return error.detail if isinstance(error, NoDataError) else None
 

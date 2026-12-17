@@ -35,10 +35,14 @@ Root = `GRIDCARBON_STORAGE_URI` (local path or `az://<container>/<prefix>`). Tab
 
 Naming: `snake_case`; `<source>` ∈ {`eia`, `entsoe`, `openmeteo`}. Partitioning decided per table in its spec (default: none until volume justifies it).
 
+Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly` in silver (bronze `region_data_pages` and others, per spec 002); `entsoe` has `actual_load`, `generation_by_type` and `day_ahead_price` in bronze, silver and quarantine (spec 003).
+
 ## 5. Time semantics
 - All stored timestamps are UTC, timezone-aware.
 - Windows are half-open `[start, end)`. Each source adapter converts to the source's own convention (e.g. inclusive/exclusive end) — documented in `docs/sources.md`.
 - A watermark records **coverage**, not values: one per realised stream (source, route, respondent), holding `covered_through`, the start of the last hour fetched and merged. It advances only over contiguous coverage and never moves backwards. Forecast requests have no watermark, because EIA forecasts carry future timestamps (specs/002, D-38).
+- Silver keeps each source's native resolution: ENTSO-E rows carry `period_start_utc` and a `resolution` column (`PT15M`, `PT30M`, `PT60M`) that is part of the key; nothing is aggregated in silver. Hourly values are computed in gold, which uses the finest resolution that fully covers an hour (specs/003 D-9, D-20). EIA data is hourly; its `period` is hour-ending and silver stores the hour start (specs/002 D-28).
+- Revisions and late data: see ADR-0005.
 - Coverage does not tell whether a series still publishes. That is per-series freshness over silver, which is not built yet and is required in the orchestration spec.
 
 ## 6. Open items

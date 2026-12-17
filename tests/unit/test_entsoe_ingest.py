@@ -50,7 +50,7 @@ from entsoe_parser_support import (
 from pydantic import SecretStr
 
 from gridcarbon.config import Settings, load_settings
-from gridcarbon.coverage import MissingCoverageError
+from gridcarbon.coverage import GapTooLargeError, MissingCoverageError
 from gridcarbon.logging import configure_logging
 from gridcarbon.ops import advance_watermarks, pipeline_runs_uri, watermarks_uri
 from gridcarbon.sources.entsoe import ingest
@@ -378,6 +378,28 @@ def test_a_regular_run_reaches_48_hours_past_end_but_covers_only_up_to_end(
     assert row["effective_end"] == end
 
 
+def test_a_regular_run_with_a_gap_over_7_days_makes_no_request_and_writes_nothing(
+    root: str, settings: Settings, router: respx.MockRouter, entsoe: FakeEntsoe, run: Run
+) -> None:
+    """AC-5: `end` is 2026-12-17T10:00; coverage to 12-10T07:00 leaves a gap of 7 days and 2 h."""
+    covered = datetime(2026, 12, 10, 7, tzinfo=UTC)
+    seed_coverage(root, settings, covered)
+    before = coverage(root)
+
+    with pytest.raises(GapTooLargeError):
+        run(None)
+
+    assert router.calls.call_count == 0
+    assert entsoe.requests == []
+    assert coverage(root) == before
+    assert all(
+        bronze(root, d.name) == [] and silver(root, d.name) == [] and quarantine(root, d.name) == []
+        for d in DATASETS
+    )
+    row = run_row(root)
+    assert (row["status"], row["error_summary"]) == ("failed", "run failed: GapTooLargeError")
+
+
 def test_a_regular_run_without_a_watermark_fails_before_any_request(
     root: str, entsoe: FakeEntsoe, run: Run
 ) -> None:
@@ -689,7 +711,9 @@ def test_a_failure_stops_the_run_and_leaves_only_the_earlier_steps(
     row = run_row(root)
     assert row["status"] == "failed"
     summary = str(row["error_summary"])
-    assert summary.startswith(f"run failed: {error}; stream actual_load; zone DE-LU; chunk [")
+    # A quarantine share adds its counts between the zone and the chunk (AC-14).
+    assert summary.startswith(f"run failed: {error}; stream actual_load; zone DE-LU; ")
+    assert "; chunk [" in summary
     assert counts_of(row)[ACTUAL_LOAD]["chunks"] == 0
     assert FAKE_TOKEN not in logs.getvalue() + summary
 

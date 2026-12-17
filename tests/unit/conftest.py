@@ -3,6 +3,7 @@
 import logging
 import os
 import warnings
+import zoneinfo
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -21,6 +22,22 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
         ):
             monkeypatch.delenv(name)
     monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_time_zone_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test that needs the system time-zone database (`tzdata` is not a dependency, D-34).
+
+    Windows has no such database, so a `ZoneInfo("UTC")` made inside a library (for example by
+    Arrow's `to_pylist()` on a `timestamp[us, UTC]` column) passes on Linux and fails there.
+    Here every lookup fails on every platform, so the mistake shows up in CI too.
+    """
+
+    class Refuse(zoneinfo.ZoneInfo):
+        def __new__(cls, key: str) -> "Refuse":
+            raise zoneinfo.ZoneInfoNotFoundError(f"No time zone found with key {key}")
+
+    monkeypatch.setattr(zoneinfo, "ZoneInfo", Refuse)
 
 
 @pytest.fixture(autouse=True)

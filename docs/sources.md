@@ -145,6 +145,8 @@ Still open:
 6. **License/attribution (partial):** name the ENTSO-E Transparency Platform as the source 📄 ([Terms of Use, 2018](https://eepublicdownloads.entsoe.eu/clean-documents/mc-documents/transparency-platform/ENTSOE_Transparency_Terms_Conditions.pdf), section 5). The current terms and the list of freely re-usable data were not read ❓ (spec 003)
 7. 👁 2026-12-03: `check-credentials` returned OK with the 30 s timeout (11:56:43Z, 11:57:53Z, 13:04:34Z). With the earlier 10 s timeout, two of four runs timed out.
 8. **Request parameters (note for spec 003):** `periodStart` and `periodEnd` use `yyyyMMddHHmm` in UTC; `curveType` defaults to `A03`, and `A01` is the fixed-block variant; a time interval is mandatory; parameter names are case-sensitive. Source: two Postman examples, read by the human (pasted text).
+9. **Range limit: one year per request** for generation (`A75`), load (`A65`) and day-ahead prices (`A44`). ❓ **Secondary source only:** the apis.io rate-limit profile; the human did not read it in ENTSO-E's official documentation, and the recorder did not test it (the longest request was 7 days). Risk is low: the pipeline never asks for more than 7 days at a time (chunks of at most 7 days, specs/003 D-26 and FR-5). If a later backfill tool uses longer ranges, check the official page first.
+10. **Python XML parsing (specs/003, OQ-12): closed as moot.** The parser is the standard library `xml.etree.ElementTree`. The Python documentation page on XML security was never read (❓, and it no longer needs to be): the pipeline refuses any body that contains `<!DOCTYPE` before it is parsed, so no entity or DTD is ever defined, and ENTSO-E sends none (none of the 16 recorded bodies holds one, D-31). The local probes of 2026-12-10 (billion laughs, external entity, external DTD) are now tests that assert the refusal: `tests/unit/test_entsoe_documents.py::test_a_doctype_is_refused_before_parsing` and `test_a_doctype_hidden_behind_an_acknowledgement_root_is_refused`. `defusedxml` is not added.
 
 ### ENTSO-E recorder run (spec 003, T4)
 
@@ -205,6 +207,55 @@ timestamps, resolutions, curve types, positions, domains and header elements are
 Before anything is published (the public dashboard), read and cite here ENTSO-E's current terms of
 use and its list, check the three datasets, and record the attribution that results. The 2018 terms
 in finding 6 above are not enough.
+
+## ENTSO-E real run (spec 003)
+
+**Status: run on 2026-12-17 (AC-28 passed).** Three runs against the real ENTSO-E API into a throwaway local lake outside the repo; the table at the end of this section holds counts, codes and times only (no raw values, licence D-27; no URLs; no token). Step 4 (token absent) was not part of this run. Use a throwaway storage root (a local path or Azurite), not a shared one, and do not paste the token, a URL with a token, or raw bodies here; this file holds counts, codes and times only.
+
+**Commands** (the token is in the environment, never on the command line):
+
+```bash
+export GRIDCARBON_STORAGE_URI=<throwaway root>
+uv run gridcarbon check-credentials                      # one request per source
+# 1. backfill of one recent day (UTC, exact hours, [start, end); end not after the current hour)
+uv run gridcarbon ingest entsoe --start <day>T00:00Z --end <day+1>T00:00Z
+# 2. regular run, at least one hour later
+uv run gridcarbon ingest entsoe
+# 3. the same regular run again, within the same hour
+uv run gridcarbon ingest entsoe
+# 4. token absent (unset the variable in that shell only)
+uv run gridcarbon ingest entsoe
+```
+
+**Questions to answer**
+
+| # | Question | How to find out |
+|---|---|---|
+| 1 | Exit code of each of the four runs. Expected: 0, 0, 0, 1 (step 4 names `ENTSOE_API_TOKEN` and makes no request). If a regular run exits 1 with "no data for ...", which pair and which dataset? A pair with no data over its whole window is also what a wrong EIC code looks like (D-30). | Shell exit code; stderr; `ops/pipeline_runs` (`status`, `error_summary`, `route_counts`) |
+| 2 | Rows in silver per dataset and zone, and for `generation_by_type` per `direction`, for `day_ahead_price` per `sequence` (DE-LU: 1 and 2; FR, ES: none) and for every table per `resolution`. Does any hour exist in more than one resolution (D-9, D-20)? | Read the silver tables (delta-rs or DuckDB `delta_scan`), group by the key columns |
+| 3 | Watermarks after each run: `covered_through` per (dataset, zone). Expected: run `end` minus 1 hour for all nine after step 2; `A44` not beyond it although its rows reach `end` plus 48 hours (D-16). | Read `ops/watermarks` |
+| 4 | Rerun (step 3): `inserted` and `updated` per dataset equal 0, and silver, quarantine and watermarks have no new commit (NFR-7). Bronze and `pipeline_runs` do grow. | `route_counts` of the run; table versions before and after |
+| 5 | Quarantine: any rows, and the share per chunk (limit 5%, D-5). Any `empty_zones` in a backfill (D-35)? | Quarantine tables; `route_counts` |
+| 6 | Publication lag per dataset and zone: run time minus the latest `period_start_utc` that is not in the future. Does it fit inside the 72 h re-pull (002 OQ-20, ADR-0005)? Does `A44` already hold tomorrow's delivery day, and at what hour of the day did it appear? | Silver, per pair, at the run time of step 2 |
+| 7 | Revisions (OQ-8): is `revision_count` above 0 for any row after step 3 or after a run on a later day? Is `revisionNumber` still 1 in the raw bodies? | Silver; bronze payload header (do not paste bodies) |
+| 8 | Requests per run, run time and the largest response (1.3 MB per 7-day `A75` chunk was recorded, D-34). Any HTTP 429 or retry in the logs? | Log lines (`run_id`, counts); never log URLs |
+| 9 | Token search: the token (raw, URL-encoded, base64) is in no log, no bronze payload, no table and no `error_summary`. | The same search as spec 002 T10 (script or `grep` over the saved logs and a read of the bronze table); record the exit codes |
+
+**Results** (2026-12-17, code at commit `fb937da`, local `file:///` lake in a throwaway folder outside the repo, started empty; Windows):
+
+| Item | Result |
+|---|---|
+| Date and time (UTC), storage, code version | Run 1 started 16:29:46Z, run 3 ended 16:45:31Z, 2026-12-17; local lake, empty at the start; commit `fb937da` |
+| Exit codes (steps 1 to 3) | 0, 0, 0. Run 1: backfill `2026-12-15T00:00Z` to `2026-12-16T00:00Z` (effective window 12-12 to 12-16: the day + 72 h), 185 s. Run 2: regular, window `12-14T16:00Z` to `12-17T16:00Z`, 162 s. Run 3: the same regular run, same UTC hour, 157 s. Step 4 not run. A first attempt at run 2 was interrupted by the operator (see "Anything unexpected") |
+| Silver rows per dataset, zone, direction, sequence, resolution (after run 3) | All rows are `PT15M`; no hour exists in more than one resolution; no duplicate key. `actual_load`: DE-LU 540, FR 544, ES 544 (1,628). `generation_by_type`: DE-LU 9,234 (16 psr types; generation 8,690, consumption 544), FR 8,160 (13; 6,725 / 1,435), ES 12,506 (21; 11,419 / 1,087) (29,900). `day_ahead_price`: DE-LU 1,344 (sequence 1: 672, sequence 2: 672), FR 672 and ES 672 (no sequence), 2,688 in all, from `2026-12-11T23:00Z` (local day 12-12) to `2026-12-18T22:45Z` (local day 12-18). After run 1 alone: load 384 per zone (4 days x 96); `generation_by_type` 6,528 / 5,760 / 8,832 (DE-LU / FR / ES); `day_ahead_price` 960 (DE-LU) / 480 / 480 |
+| Watermarks after run 1, run 2 and run 3 | 9 rows (3 routes x DE-LU, FR, ES) each time. After run 1: all `2026-12-15T23:00Z` (end minus 1 h). After runs 2 and 3: all `2026-12-17T15:00Z` (end minus 1 h); `day_ahead_price` is not beyond it although its rows reach `2026-12-18T22:45Z` (D-16). Table version: 9 after run 1, 18 after runs 2 and 3 (no commit in run 3) |
+| Rerun counts and new commits | Run 3: inserted 0 in all nine chunks; updated 0 for `generation_by_type` and `day_ahead_price`, 4 for `actual_load` DE-LU (ENTSO-E revision, see "Revisions"). Silver versions after run 1 / 2 / 3: load 3 / 6 / 7, generation 3 / 7 / 7, price 3 / 6 / 6, so run 3 added a version only to `actual_load`; watermarks 9 / 18 / 18; quarantine absent. Bronze grew in run 3 (load 9 to 12, generation 8 to 11, price 6 to 9); `pipeline_runs` 5 to 7 |
+| Quarantine | 0 rows in every run (no quarantine table was created); `empty_zones` none; `error_summary` empty in the three runs |
+| Publication lag per dataset and zone | At run 2 (16:37Z to 16:40Z), latest `period_start_utc` not in the future: `actual_load` DE-LU 14:45Z (about 1 h 55 min), FR and ES 15:45Z (about 55 min); `generation_by_type` 15:45Z in all three zones (about 55 min). All fit inside the 72 h re-pull. `day_ahead_price` already held tomorrow's delivery day (local 12-18: 384 rows; DE-LU 192, FR 96, ES 96) when first seen at 16:37Z; the hour it appears was not measured (no earlier run) |
+| Revisions | `revisionNumber` is 1 in all 64 documents of the 32 bronze rows. Silver `revision_count` is 1 on 4 `actual_load` DE-LU rows (12-17 13:15Z, 13:30Z, 14:00Z, 14:45Z; updated in run 3) and on 1 `generation_by_type` DE-LU row (B04 generation, 12-17 15:15Z; updated in run 2). All are values published within the last 3 hours before the run and corrected within minutes; no other row changed |
+| Requests, duration, retries | 9 requests per run (3 datasets x 3 zones, 1 page each). 185 s, 162 s, 157 s (about 17 to 20 s per request). No HTTP 429 and no retry line in any log. Largest bronze row about 0.76 MB |
+| Token search | Token (raw, URL-encoded, base64) absent from: every run log and stdout capture and report file (17 files, checked after each run before reading), every lake file (raw, URL-encoded and base64 searches) and all columns of the 32 bronze rows (decoded). Exit code of each search: 1 (absent). No token in any `error_summary` |
+| Anything unexpected | (1) The first attempt at run 2 was killed by the operator's own 110 s timeout after 5 of 9 chunks (exit 124 is that timeout, not a pipeline failure). Its `pipeline_runs` row stays `running` with no `finished_at` (nothing closes stale runs); the 5 chunks it had committed advanced their watermarks; run 2 was then run again in full, so run 2 shows inserted 0 for load and for `generation_by_type` DE-LU and FR (the killed attempt had inserted them) and the rerun converged to the same state. (2) `rows_fetched` is below `inserted` for ES `generation_by_type` (2,987 to 8,832 in run 1), for ES and FR `day_ahead_price` and by 1 for one ES `actual_load` chunk; final counts equal the window sizes. Expected, not a defect: curve type A03 omits points whose value repeats the previous one, and the parser forward-fills those intervals (D-21), so inserted rows (intervals) can exceed `rows_fetched` (published points). Example: the ES `actual_load` chunk in run 1, 383 points to 384 intervals (one omitted repeat). (3) Run 3 was not an exact no-op: 4 DE-LU `actual_load` rows were revised by ENTSO-E between 16:40Z and 16:43Z (legitimate update, `revision_count` 1) |
 
 ## Open-Meteo (weather)
 

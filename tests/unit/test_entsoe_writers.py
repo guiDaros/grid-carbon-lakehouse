@@ -97,7 +97,12 @@ def test_bronze_payload_round_trips_the_body_and_params_hold_no_token() -> None:
     )
 
     assert data.schema.names == BRONZE_SCHEMA.to_arrow().names
-    row = {name: data.column(name).to_pylist()[0] for name in data.schema.names}
+    # Not the timestamp columns: Arrow's `to_pylist()` builds `ZoneInfo("UTC")` for them, which
+    # needs the system time-zone database (absent on Windows, no `tzdata` dependency).
+    names = [
+        n for n in data.schema.names if "timestamp" not in str(data.schema.field(n).type).lower()
+    ]
+    row = {name: data.column(name).to_pylist()[0] for name in names}
     assert row["payload"].encode("utf-8") == fixture.body
     assert row["payload_hash"] == hashlib.sha256(fixture.body).hexdigest()
     assert json.loads(row["params"]) == [

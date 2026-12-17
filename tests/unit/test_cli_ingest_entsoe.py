@@ -14,7 +14,14 @@ from typing import Any
 import httpx
 import pytest
 import respx
-from entsoe_ingest_support import FAKE_TOKEN, NO_DATA, FakeEntsoe, FakeTime, table_rows
+from entsoe_ingest_support import (
+    FAKE_TOKEN,
+    NO_DATA,
+    FakeEntsoe,
+    FakeTime,
+    load_document,
+    table_rows,
+)
 from typer.testing import CliRunner, Result
 
 from gridcarbon import cli
@@ -80,6 +87,49 @@ def test_a_backfill_exits_zero_and_logs_json_with_one_run_id(entsoe: FakeEntsoe)
     )
     assert {line["run_id"] for line in logged} == {run["run_id"]}
     assert {line["source"] for line in logged} == {"entsoe"}
+    assert_no_secret(result)
+
+
+def test_a_backfill_logs_the_requested_and_the_effective_window(entsoe: FakeEntsoe) -> None:
+    """AC-3: both windows are logged; a regular run has no requested window."""
+    result = runner.invoke(app, BACKFILL)
+
+    assert result.exit_code == 0
+    chunks = [line for line in log_lines(result) if line["event"] == "chunk ingested"]
+    assert len(chunks) == 9
+    for line in chunks:
+        assert (line["requested_start"], line["requested_end"]) == (
+            "2026-12-15T00:00:00+00:00",
+            "2026-12-16T00:00:00+00:00",
+        )
+        assert (line["window_start"], line["window_end"]) == (
+            "2026-12-12T00:00:00+00:00",
+            "2026-12-16T00:00:00+00:00",
+        )
+
+    regular = runner.invoke(app, ["ingest", "entsoe"])
+
+    assert regular.exit_code == 0, regular.stderr
+    for line in log_lines(regular):
+        assert "requested_start" not in line and "requested_end" not in line
+
+
+def test_the_quarantine_share_reaches_the_run_summary_and_the_output(entsoe: FakeEntsoe) -> None:
+    """AC-14: a chunk over the limit fails the run, naming the dataset, the zone and the share."""
+    # 3 invalid points of 40 are 7.5%, above the 5% limit (D-5).
+    body = load_document(["1.5"] * 37 + ["bad"] * 3)
+    entsoe.override = lambda *_: httpx.Response(200, content=body)
+
+    result = runner.invoke(app, BACKFILL)
+
+    assert result.exit_code == 1
+    last = log_lines(result)[-1]
+    assert last["error_type"] == "QuarantineShareError"
+    (run,) = runs()
+    summary = str(run["error_summary"])
+    for text in (str(last["error"]), summary):
+        assert "actual_load" in text and "DE-LU" in text
+        assert "3 of 40" in text and "7.5%" in text and "5%" in text
     assert_no_secret(result)
 
 
@@ -158,7 +208,8 @@ def test_a_regular_run_without_coverage_exits_one_with_a_clear_message(entsoe: F
 
 def test_a_regular_run_with_an_empty_pair_exits_one_naming_it(entsoe: FakeEntsoe) -> None:
     """FR-18, AC-20, AC-32: after a backfill, a regular run in which one pair has no data."""
-    assert runner.invoke(app, BACKFILL).exit_code == 0
+    first = runner.invoke(app, BACKFILL)
+    assert first.exit_code == 0
     entsoe.requests.clear()
     entsoe.override = lambda _n, dataset, zone, _r: (
         httpx.Response(200, content=NO_DATA) if (dataset, zone) == ("actual_load", "ES") else None
@@ -174,10 +225,12 @@ def test_a_regular_run_with_an_empty_pair_exits_one_naming_it(entsoe: FakeEntsoe
         ("ingest entsoe failed", "NoDataError"),
     ]
     assert logged[-1]["error"].endswith("actual_load/ES")
-    assert [(r["mode"], r["status"]) for r in runs()] == [
-        ("backfill", "succeeded"),
-        ("regular", "failed"),
-    ]
+    # Selected by run id: `started_at` can be equal on a coarse clock and the table has no order.
+    by_id = {r["run_id"]: (r["mode"], r["status"]) for r in runs()}
+    assert by_id == {
+        log_lines(first)[0]["run_id"]: ("backfill", "succeeded"),
+        logged[-1]["run_id"]: ("regular", "failed"),
+    }
     assert_no_secret(result)
 
 
