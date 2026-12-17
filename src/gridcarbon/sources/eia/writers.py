@@ -33,7 +33,7 @@ from deltalake import DeltaTable, Schema
 from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
-from gridcarbon.arrow import aware_utc, longs, strings, table_from, timestamps
+from gridcarbon.arrow import aware_utc, longs, string_field, strings, table_from, timestamps
 from gridcarbon.config import Settings
 from gridcarbon.coverage import Stream
 from gridcarbon.delta_io import MergeCounts, Update, any_distinct, append, create_if_missing, merge
@@ -66,20 +66,16 @@ SILVER_DATASETS: Final[Mapping[str, str]] = {
 _EPOCH_DATE: Final = date(1970, 1, 1)
 
 
-def _string(name: str, *, nullable: bool = False) -> DeltaField:
-    return DeltaField(name, PrimitiveType("string"), nullable=nullable)
-
-
 BRONZE_SCHEMA: Final = Schema(
     [
-        _string("source"),
-        _string("run_id"),
-        _string("route"),
-        _string("params"),
+        string_field("source"),
+        string_field("run_id"),
+        string_field("route"),
+        string_field("params"),
         DeltaField("page_offset", PrimitiveType("long"), nullable=False),
         DeltaField("http_status", PrimitiveType("integer"), nullable=False),
-        _string("payload"),
-        _string("payload_hash"),
+        string_field("payload"),
+        string_field("payload_hash"),
         DeltaField("requested_start", PrimitiveType("timestamp"), nullable=True),
         DeltaField("requested_end", PrimitiveType("timestamp"), nullable=True),
         DeltaField("effective_start", PrimitiveType("timestamp"), nullable=False),
@@ -212,20 +208,20 @@ def silver_schema(route: str) -> Schema:
     """
     first, second, period = silver_keys(route)
     fields = [
-        _string(first),
-        _string(second),
+        string_field(first),
+        string_field(second),
         DeltaField(period, PrimitiveType("timestamp"), nullable=False),
         DeltaField("value", PrimitiveType("double"), nullable=True),
-        _string("units", nullable=True),
+        string_field("units", nullable=True),
     ]
     if route == REGION_DATA:
         fields.append(DeltaField("is_forecast", PrimitiveType("boolean"), nullable=False))
     fields += [
-        _string("value_hash"),
+        string_field("value_hash"),
         DeltaField("first_seen_at", PrimitiveType("timestamp"), nullable=False),
         DeltaField("last_updated_at", PrimitiveType("timestamp"), nullable=False),
         DeltaField("revision_count", PrimitiveType("integer"), nullable=False),
-        _string("last_run_id"),
+        string_field("last_run_id"),
     ]
     return Schema(fields)
 

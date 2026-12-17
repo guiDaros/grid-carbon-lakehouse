@@ -325,7 +325,7 @@ chunk is clipped to the run's `end`.
 
 `source` `entsoe`, `command` `ingest entsoe`. `route_counts` has one entry per dataset, summed
 over zones: chunks, pages (bronze rows), rows fetched (published points), inserted, updated,
-quarantined (points). `error_summary` is class name, dataset, chunk and status as today, plus
+quarantined (points). A backfill adds `empty_zones` (zone names) to the entry of a dataset for which some zone had no data in the whole window, and only then (D-35). `error_summary` is class name, dataset, chunk and status as today, plus
 `detail`: the zone for a failed chunk, or the empty pairs. All are our own constants.
 
 ## Flow
@@ -354,7 +354,7 @@ Dataset order: `actual_load`, `generation_by_type`, `day_ahead_price`. Zone orde
 the last chunk of a regular run, the pairs without it raise `NoDataError`, which goes through the
 same failure recording as any error: `status=failed`, counts kept, `error_summary` naming each
 pair. Exit code 1. Other pairs' silver rows and watermarks stay committed. A technical failure
-stops the loop before the check, so the check never replaces its error. A backfill skips it.
+stops the loop before the check, so the check never replaces its error. A backfill skips it, but logs one warning per empty pair and records the zones in `route_counts` (`empty_zones`, D-35): the run still succeeds.
 
 **What a failure leaves behind**
 
@@ -476,8 +476,33 @@ watermarks, publication lag and a token search over logs and bronze go to `docs/
 
 ## Decisions added during implementation
 
-D-27 (2026-12-15) is in `requirements.md`: raw ENTSO-E responses are not committed; the committed fixtures are sanitized (see "Components & files"). Tests that need real magnitudes are out of scope for 003. D-28 to D-34 (2026-12-16) record the recorder findings (OQ-1 to OQ-4, OQ-6, OQ-7, OQ-10). Numbering continues from D-35. The design choices were approved on 2026-12-10, with the
+D-27 (2026-12-15) is in `requirements.md`: raw ENTSO-E responses are not committed; the committed fixtures are sanitized (see "Components & files"). Tests that need real magnitudes are out of scope for 003. D-28 to D-34 (2026-12-16) record the recorder findings (OQ-1 to OQ-4, OQ-6, OQ-7, OQ-10). D-35 (2026-12-17) records what a backfill does with a pair that has no data. Numbering continues from D-36. The design choices were approved on 2026-12-10, with the
 constraints written into "Components & files".
+
+## Implementation notes (T6a, T6b, T7a)
+
+Choices made while writing the code; none changes a decision.
+
+- `writers.py` has its own `BRONZE_SCHEMA` (the columns of spec 002's, same order) instead of importing
+  EIA's: `sources/entsoe` imports nothing from `sources/eia`. `string_field` in `arrow.py` replaces the
+  four `_string` copies (`ops`, `quarantine`, both writers).
+- Bronze `ingested_at` is read from `now()` at each append, as in EIA; silver, quarantine, watermarks
+  and `started_at` use the run's single `run_at`. `payload_hash` is the SHA-256 of the decoded body
+  (httpx has removed the gzip `Content-Encoding`, D-34), which is the bytes the parser reads.
+- `documents.require_utf8` is the public form of the check `parse_root` already made, so that the run
+  can refuse a body before bronze (D-22).
+- A chunk "has data" for the watermark when a silver row starts in `[chunk.start, min(chunk.end, end))`
+  (D-17); a chunk wholly at or after `end` makes no watermark call. The parse step runs `classify`
+  and `parse_chunk`, so a body is parsed twice; 1.3 MB for 7 days at most (D-34), accepted for clarity.
+- `ops.RunError` gains `detail` (the zone, from configuration) and `StreamCounts` gains `empty_zones`,
+  left out of the JSON when empty so that EIA rows are byte-identical (FR-16).
+- The run loop ends with the end-of-run step: a backfill logs and records its empty pairs (D-35); a
+  regular run raises `NoDataError(pairs)` (T7b), which carries only dataset and zone names and gives
+  `RunError.detail`. It sits after the `with httpx.Client()` block inside the same `try`, so it is
+  recorded like any failure, with the counts of what was committed, and a technical failure never
+  reaches it.
+- `cli.py` has one `_run_ingest_command` for both `ingest` commands (window parsing, exit codes 0, 1
+  and 130); each command only says how to call its `run_ingest` and which `error_fields` is safe.
 
 ## Related ADRs
 

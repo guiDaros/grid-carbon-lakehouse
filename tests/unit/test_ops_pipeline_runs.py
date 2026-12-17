@@ -236,3 +236,38 @@ def test_a_concurrent_write_of_the_same_run_is_retried(
 def test_an_inconsistent_run_is_refused(changes: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         replace(RUNNING, **changes)  # type: ignore[arg-type]  # deliberately wrong values
+
+
+def test_a_detail_from_config_is_added_to_the_error_summary(root: str, settings: Settings) -> None:
+    """specs/003: `RunError.detail`, built by the caller from configuration values only."""
+    error = RunError.from_exception(
+        RuntimeError(FAKE_KEY), REGION_REALISED, REQUESTED, detail="zone DE-LU"
+    )
+    failed = replace(RUNNING, status=RunStatus.FAILED, finished_at=FINISHED, error=error)
+
+    record_run(root, settings, failed)
+
+    assert rows(root)["run-1"]["error_summary"] == (
+        "run failed: RuntimeError; stream region-data; zone DE-LU; "
+        "chunk [2026-12-01T00:00:00+00:00, 2026-12-02T00:00:00+00:00)"
+    )
+    assert FAKE_KEY not in repr(rows(root))
+
+
+def test_empty_zones_are_written_to_route_counts_only_when_there_are_some(
+    root: str, settings: Settings
+) -> None:
+    """specs/003, D-35: a source that never sets them keeps its `route_counts` text as it was."""
+    counts = {
+        REGION_REALISED: StreamCounts(chunks=1),
+        REGION_FORECAST: StreamCounts(chunks=1, empty_zones=("ES", "FR")),
+    }
+
+    record_run(root, settings, replace(SUCCEEDED, route_counts=counts))
+
+    stored = json.loads(str(rows(root)["run-1"]["route_counts"]))
+    assert "empty_zones" not in stored["region-data"]
+    assert stored["region-data:forecast"]["empty_zones"] == ["ES", "FR"]
+    assert list(stored["region-data"]) == sorted(
+        ["chunks", "pages", "rows_fetched", "inserted", "updated", "quarantined"]
+    )

@@ -45,18 +45,22 @@ class Document:
     root: str
 
 
+def require_utf8(body: bytes) -> str:
+    """`body` decoded as strict UTF-8; `DocumentError` (fixed text) if it is not (D-22)."""
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    raise DocumentError("body is not valid UTF-8")
+
+
 def parse_root(body: bytes) -> ET.Element:
     """The root element of `body`, after the refusals every reader of a body needs.
 
     Raises `DocumentError` for a body that is not UTF-8, holds a `DOCTYPE` or is not well-formed
     XML. Fixed messages only: neither the body nor the parser's message is quoted.
     """
-    try:
-        text = body.decode("utf-8")
-    except UnicodeDecodeError:
-        text = None
-    if text is None:
-        raise DocumentError("body is not valid UTF-8")
+    text = require_utf8(body)
     if "<!DOCTYPE" in text:
         raise DocumentError("body holds a DOCTYPE")
     try:

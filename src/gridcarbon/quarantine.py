@@ -16,7 +16,7 @@ from deltalake import DeltaTable, Schema
 from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
-from gridcarbon.arrow import aware_utc, longs, strings, table_from, timestamps
+from gridcarbon.arrow import aware_utc, longs, string_field, strings, table_from, timestamps
 from gridcarbon.delta_io import MergeCounts, merge
 
 Reason = Literal["invalid_record", "conflicting_duplicate"]
@@ -28,19 +28,15 @@ QUARANTINE_MAX_SHARE: Final = 0.05
 QUARANTINE_KEYS: Final[tuple[str, ...]] = ("route", "record_hash")
 
 
-def _string(name: str, *, nullable: bool = False) -> DeltaField:
-    return DeltaField(name, PrimitiveType("string"), nullable=nullable)
-
-
 QUARANTINE_SCHEMA: Final = Schema(
     [
-        _string("route"),
-        _string("record_hash"),
-        _string("record"),
-        _string("reason"),
-        _string("detail", nullable=True),
-        _string("run_id"),
-        _string("payload_hash"),
+        string_field("route"),
+        string_field("record_hash"),
+        string_field("record"),
+        string_field("reason"),
+        string_field("detail", nullable=True),
+        string_field("run_id"),
+        string_field("payload_hash"),
         DeltaField("page_offset", PrimitiveType("long"), nullable=False),
         DeltaField("quarantined_at", PrimitiveType("timestamp"), nullable=False),
     ]

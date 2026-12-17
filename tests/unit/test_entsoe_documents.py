@@ -15,6 +15,7 @@ from gridcarbon.sources.entsoe.documents import (
     DocumentError,
     Kind,
     classify,
+    require_utf8,
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "entsoe"
@@ -139,5 +140,13 @@ def test_the_error_holds_no_body_content() -> None:
         classify(b"<secret-in-body><b></secret-in-body>")
 
     assert "secret" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+def test_require_utf8_returns_the_text_or_fails_with_fixed_text() -> None:
+    assert require_utf8("<a>é</a>".encode()) == "<a>é</a>"
+    with pytest.raises(DocumentError, match=r"^body is not valid UTF-8$") as caught:
+        require_utf8(b"<a>\xff</a>")
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None

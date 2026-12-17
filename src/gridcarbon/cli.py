@@ -3,6 +3,7 @@
 All pipeline logic is exposed here; orchestrators only call these commands.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
 from uuid import uuid4
@@ -16,6 +17,8 @@ from gridcarbon.config import ConfigError, Settings, load_settings
 from gridcarbon.logging import configure_logging, run_context
 from gridcarbon.sources import credentials
 from gridcarbon.sources.eia.ingest import error_fields, run_ingest
+from gridcarbon.sources.entsoe.ingest import error_fields as entsoe_error_fields
+from gridcarbon.sources.entsoe.ingest import run_ingest as run_entsoe_ingest
 from gridcarbon.windows import TimeWindow, WindowError, parse_window
 
 app = typer.Typer(
@@ -114,45 +117,83 @@ def _requested_window(start: str | None, end: str | None) -> TimeWindow | None:
     return parse_window(start, end)
 
 
-@ingest_app.command("eia")
-def ingest_eia(
-    ctx: typer.Context,
-    start: Annotated[
-        str | None,
-        typer.Option(
-            "--start", help="Backfill from this UTC hour, inclusive, e.g. 2026-01-01T00:00Z."
-        ),
-    ] = None,
-    end: Annotated[
-        str | None,
-        typer.Option("--end", help="Backfill up to this UTC hour, exclusive."),
-    ] = None,
+StartOption = Annotated[
+    str | None,
+    typer.Option("--start", help="Backfill from this UTC hour, inclusive, e.g. 2026-01-01T00:00Z."),
+]
+EndOption = Annotated[
+    str | None, typer.Option("--end", help="Backfill up to this UTC hour, exclusive.")
+]
+
+
+def _run_ingest_command(
+    source: str,
+    start: str | None,
+    end: str | None,
+    run: Callable[[TimeWindow | None], None],
+    fields: Callable[[BaseException], dict[str, object]],
 ) -> None:
+    """Parse the window, call `run` and map every outcome to an exit code (0, 1 or 130).
+
+    `run` is looked up by the caller at call time. Everything below `BaseException` is caught
+    too, so that no traceback, which could quote a request URL with the secret, bypasses
+    redaction (NFR-3); the run has already marked itself failed. Only `fields(error)` is logged.
+    """
+    log = structlog.stdlib.get_logger(__name__)
+    try:
+        with structlog.contextvars.bound_contextvars(source=source):
+            run(_requested_window(start, end))
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        log.error(f"ingest {source} interrupted", source=source)
+        raise typer.Exit(code=130) from None
+    except BaseException as error:
+        # E.g. a pyo3 `PanicException`.
+        log.error(f"ingest {source} failed", source=source, **fields(error))
+        raise typer.Exit(code=1) from None
+
+
+@ingest_app.command("eia")
+def ingest_eia(ctx: typer.Context, start: StartOption = None, end: EndOption = None) -> None:
     """Ingest hourly EIA grid data: a regular run, or a backfill with --start and --end.
 
     Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
     """
     state = _state(ctx)
-    try:
-        with structlog.contextvars.bound_contextvars(source="eia"):
-            requested = _requested_window(start, end)
-            run_ingest(
-                state.settings.require_storage_uri(),
-                state.settings,
-                state.settings.require_eia_api_key(),
-                run_id=state.run_id,
-                requested=requested,
-            )
-    # Everything below `BaseException` too, so that no traceback, which could quote a request
-    # URL with the key, bypasses redaction (NFR-3). `run_ingest` has already marked the run.
-    except SystemExit:
-        raise
-    except KeyboardInterrupt:
-        structlog.stdlib.get_logger(__name__).error("ingest eia interrupted", source="eia")
-        raise typer.Exit(code=130) from None
-    except BaseException as error:
-        # E.g. a pyo3 `PanicException`: only `error_fields` of the error is logged.
-        structlog.stdlib.get_logger(__name__).error(
-            "ingest eia failed", source="eia", **error_fields(error)
-        )
-        raise typer.Exit(code=1) from None
+    _run_ingest_command(
+        "eia",
+        start,
+        end,
+        lambda requested: run_ingest(
+            state.settings.require_storage_uri(),
+            state.settings,
+            state.settings.require_eia_api_key(),
+            run_id=state.run_id,
+            requested=requested,
+        ),
+        error_fields,
+    )
+
+
+@ingest_app.command("entsoe")
+def ingest_entsoe(ctx: typer.Context, start: StartOption = None, end: EndOption = None) -> None:
+    """Ingest ENTSO-E load, generation and day-ahead prices: regular run, or --start and --end.
+
+    A regular run fails if a (dataset, zone) has no data over its whole window; a backfill warns.
+    Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
+    """
+    state = _state(ctx)
+    _run_ingest_command(
+        "entsoe",
+        start,
+        end,
+        lambda requested: run_entsoe_ingest(
+            state.settings.require_storage_uri(),
+            state.settings,
+            state.settings.require_entsoe_api_token(),
+            run_id=state.run_id,
+            requested=requested,
+        ),
+        entsoe_error_fields,
+    )
