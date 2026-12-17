@@ -68,6 +68,9 @@ uv run gridcarbon --help
 uv run gridcarbon ingest eia  # regular run (needs EIA_API_KEY, GRIDCARBON_STORAGE_URI); exit 1 on failure
 # backfill: both flags or neither; UTC, exact hours, [start, end)
 uv run gridcarbon ingest eia --start 2026-01-01T00:00Z --end 2026-01-02T00:00Z
+uv run gridcarbon ingest entsoe  # regular run (needs ENTSOE_API_TOKEN, GRIDCARBON_STORAGE_URI); exit 1 on failure, also if a (dataset, zone) has no data
+# backfill: both flags or neither; UTC, exact hours, [start, end); a pair with no data warns and is recorded, the run succeeds
+uv run gridcarbon ingest entsoe --start 2026-12-01T00:00Z --end 2026-12-02T00:00Z
 uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```
 

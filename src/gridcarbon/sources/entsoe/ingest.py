@@ -30,11 +30,14 @@ marks the run `failed`, so Ctrl+C and a Rust panic do too.
 
 A backfill in which a (dataset, zone) has no data over its whole window succeeds, logs a warning
 and records the zone in `route_counts` (D-35): a wrong EIC code answers exactly like a gap (D-30).
-The end-of-run check that fails a *regular* run for the same condition (D-17, D-23) is T7b.
+A *regular* run fails instead (D-17, D-23): after every chunk ran, one `NoDataError` names each
+(dataset, zone) with no data over its whole window. It goes through the same failure record as any
+other error, with the counts of what was committed. A technical failure stops the loop before the
+check, so the check never replaces its error (AC-37).
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -73,6 +76,21 @@ from gridcarbon.windows import TimeWindow, WindowError
 
 COMMAND: Final = "ingest entsoe"
 
+
+class NoDataError(Exception):
+    """A regular run in which some (dataset, zone) pairs had no data over their whole window.
+
+    `pairs` and the message come from configuration (dataset and zone names) only.
+    """
+
+    def __init__(self, pairs: Sequence[tuple[str, str]]) -> None:
+        self.pairs = tuple(pairs)
+        self.detail = "no data for " + ", ".join(f"{d}/{z}" for d, z in self.pairs)
+        super().__init__(
+            f"no data over the whole window: {', '.join(f'{d}/{z}' for d, z in pairs)}"
+        )
+
+
 # Errors whose message is built by our code from fixed text, route names, counts, dates and
 # variable names only: never a URL, a response body or a secret. Every other error is reported by
 # its class name alone (NFR-3, NFR-4). `DocumentError` and its `ParseError` use fixed text.
@@ -80,6 +98,7 @@ _SAFE_MESSAGE_ERRORS: Final = (
     ConfigError,
     DocumentError,
     EntsoeError,
+    NoDataError,
     PlanError,
     QuarantineShareError,
     WindowError,
@@ -221,8 +240,11 @@ def _run_planned(
                         root, settings, client, run, planned, pair, chunk, counts, with_data, now
                     )
                     position = None
+        # After every chunk ran, so that the other pairs' data and watermarks are committed (D-23).
         if run.mode is Mode.BACKFILL:
             _note_empty_pairs(planned, with_data, counts)
+        else:
+            _require_data(planned, with_data)
     except SystemExit:
         raise
     except BaseException as error:
@@ -234,7 +256,7 @@ def _run_planned(
                 error,
                 position.pair.dataset.stream if position else None,
                 position.chunk if position else None,
-                position.detail() if position else None,
+                _failure_detail(position, error),
             ),
             now(),
         )
@@ -364,6 +386,29 @@ def _bump(
         updated=current.updated + updated,
         quarantined=current.quarantined + quarantined,
     )
+
+
+def _empty_pairs(planned: Plan, with_data: set[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The (dataset, zone) names, in run order, of the pairs without data in any chunk."""
+    return [
+        (pair.dataset.name, pair.zone.name)
+        for pair in planned.pairs
+        if (pair.dataset.name, pair.zone.name) not in with_data
+    ]
+
+
+def _require_data(planned: Plan, with_data: set[tuple[str, str]]) -> None:
+    """D-17, D-23: fail a regular run, naming every pair with no data over its whole window."""
+    empty = _empty_pairs(planned, with_data)
+    if empty:
+        raise NoDataError(empty)
+
+
+def _failure_detail(position: _Position | None, error: BaseException) -> str | None:
+    """Config-only text for `RunError.detail`: the zone of a failed chunk, or the empty pairs."""
+    if position is not None:
+        return position.detail()
+    return error.detail if isinstance(error, NoDataError) else None
 
 
 def _note_empty_pairs(

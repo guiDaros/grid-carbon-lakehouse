@@ -24,7 +24,7 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 **Known limitations**
 - An hour published again at a different resolution keeps both versions in silver, because `resolution` is part of the key (D-9).
 - A chunk with no data never advances a watermark (D-17), so a real upstream outage of 7 days or more that covers a whole chunk cannot be crossed: later chunks are disjoint, and regular runs fail on the 7-day gap. 003 has no override (D-24); a runbook note will describe the manual procedure.
-- A wrong EIC code is HTTP 200 + 999, the same as no data (D-30). Only a regular run notices (end-of-run check); a backfill with a wrong code writes nothing and succeeds. *(Added 2026-12-16.)*
+- A wrong EIC code is HTTP 200 + 999, the same as no data (D-30). A regular run fails at the end (end-of-run check); a backfill with a wrong code writes nothing and succeeds, but it logs a warning and records the empty (dataset, zone) in `ops.pipeline_runs` (`empty_zones`, D-35). *(Added 2026-12-16; updated 2026-12-17.)*
 - The integrity checks (D-18) cannot see a missing `TimeSeries` or `Period`, or points an `A03` response should have had but left out.
 
 **Requirement on the gold spec**

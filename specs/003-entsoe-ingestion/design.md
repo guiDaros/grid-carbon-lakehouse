@@ -496,8 +496,13 @@ Choices made while writing the code; none changes a decision.
   and `parse_chunk`, so a body is parsed twice; 1.3 MB for 7 days at most (D-34), accepted for clarity.
 - `ops.RunError` gains `detail` (the zone, from configuration) and `StreamCounts` gains `empty_zones`,
   left out of the JSON when empty so that EIA rows are byte-identical (FR-16).
-- The run loop ends the backfill branch of the end-of-run step (D-35); the regular-run `NoDataError`
-  check is T7b.
+- The run loop ends with the end-of-run step: a backfill logs and records its empty pairs (D-35); a
+  regular run raises `NoDataError(pairs)` (T7b), which carries only dataset and zone names and gives
+  `RunError.detail`. It sits after the `with httpx.Client()` block inside the same `try`, so it is
+  recorded like any failure, with the counts of what was committed, and a technical failure never
+  reaches it.
+- `cli.py` has one `_run_ingest_command` for both `ingest` commands (window parsing, exit codes 0, 1
+  and 130); each command only says how to call its `run_ingest` and which `error_fields` is safe.
 
 ## Related ADRs
 

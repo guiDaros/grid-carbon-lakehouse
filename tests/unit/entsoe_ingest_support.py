@@ -81,7 +81,11 @@ def requested_window(request: httpx.Request) -> tuple[datetime, datetime]:
 
 def windowed(dataset: str, zone: str, request: httpx.Request) -> bytes:
     """A document with hourly (`PT60M`, `A01`) values for exactly the requested window."""
-    start, end = requested_window(request)
+    return windowed_between(dataset, zone, *requested_window(request))
+
+
+def windowed_between(dataset: str, zone: str, start: datetime, end: datetime) -> bytes:
+    """The same document for `[start, end)`."""
     stamp = "%Y-%m-%dT%H:%MZ"
     count = (end - start) // HOUR
     eic = ZONE_BY_NAME[zone].eic

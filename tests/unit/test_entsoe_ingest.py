@@ -1,8 +1,9 @@
-"""ENTSO-E run orchestration: order, write order, failures, coverage, reruns (specs/003, T7a).
+"""ENTSO-E run orchestration: order, write order, failures, coverage, reruns (specs/003, T7a, T7b).
 
-FR-5, FR-6, FR-12, FR-14, FR-15, FR-17, D-22, D-23, D-35; AC-1, AC-6, AC-8, AC-10, AC-11, AC-13,
-AC-14, AC-15, AC-18, AC-19, AC-29, AC-30, AC-31, AC-37, AC-38. Local tables under `tmp_path`,
-mocked HTTP serving the sanitized fixtures, fake token, fake clocks, no real sleep.
+FR-5, FR-6, FR-12, FR-14, FR-15, FR-17, FR-18, D-22, D-23, D-35; AC-1, AC-6, AC-8, AC-10, AC-11,
+AC-13, AC-14, AC-15, AC-18, AC-19, AC-29, AC-30, AC-31, AC-32, AC-33, AC-37, AC-38. Local tables
+under `tmp_path`, mocked HTTP serving the sanitized fixtures, fake token, fake clocks, no real
+sleep.
 """
 
 import base64
@@ -35,6 +36,7 @@ from entsoe_ingest_support import (
     table_rows,
     table_version,
     windowed,
+    windowed_between,
 )
 from entsoe_parser_support import (
     ZONE_BY_NAME,
@@ -391,7 +393,7 @@ def test_a_regular_run_without_a_watermark_fails_before_any_request(
 def test_day_ahead_rows_at_or_after_end_are_stored_but_are_not_data(
     root: str, settings: Settings, entsoe: FakeEntsoe, run: Run
 ) -> None:
-    """D-17, AC-32 (part): a chunk whose only rows lie after `end` does not move the watermark."""
+    """D-17, AC-32: a chunk whose only rows lie after `end` does not move the watermark."""
     now = datetime(2026, 12, 16, 12, 34, 56, tzinfo=UTC)
     end = datetime(2026, 12, 16, 12, tzinfo=UTC)
     # Exactly 7 days of gap: `A44` then has a second chunk [end, end + 48 h).
@@ -409,7 +411,9 @@ def test_day_ahead_rows_at_or_after_end_are_stored_but_are_not_data(
 
     entsoe.override = override
 
-    run(None, at=now)
+    # The rows after `end` are not data, so the end-of-run check fails the run (T7b).
+    with pytest.raises(ingest.NoDataError):
+        run(None, at=now)
 
     prices = silver(root, DAY_AHEAD_PRICE, "FR")
     assert len(prices) == 48
@@ -421,7 +425,7 @@ def test_day_ahead_rows_at_or_after_end_are_stored_but_are_not_data(
 def test_a_chunk_that_spans_end_with_rows_only_after_it_does_not_advance_the_watermark(
     root: str, settings: Settings, entsoe: FakeEntsoe, run: Run
 ) -> None:
-    """D-17, AC-32 (part): the realistic case, tomorrow's prices published, today's not yet."""
+    """D-17, AC-32: the realistic case, tomorrow's prices published, today's not yet."""
     now = datetime(2026, 12, 16, 12, 34, 56, tzinfo=UTC)
     end = datetime(2026, 12, 16, 12, tzinfo=UTC)
     seeded = datetime(2026, 12, 15, 23, tzinfo=UTC)
@@ -452,7 +456,8 @@ def test_a_chunk_that_spans_end_with_rows_only_after_it_does_not_advance_the_wat
 
     entsoe.override = override
 
-    run(None, at=now)
+    with pytest.raises(ingest.NoDataError, match=r"day_ahead_price/FR$"):
+        run(None, at=now)
 
     assert len(silver(root, DAY_AHEAD_PRICE, "FR")) == 4
     assert coverage(root)[(DAY_AHEAD_PRICE, "FR")] == seeded
@@ -814,6 +819,101 @@ def test_a_no_data_chunk_makes_no_write_after_bronze(
     run()
 
     assert events == []
+
+
+# --- the end-of-run no-data check, T7b -----------------------------------------------------------
+
+REGULAR_AT = datetime(2026, 12, 16, 12, 34, 56, tzinfo=UTC)
+REGULAR_END = datetime(2026, 12, 16, 12, tzinfo=UTC)
+PRICE_DE_LU = (DAY_AHEAD_PRICE, "DE-LU")
+LOAD_ES = (ACTUAL_LOAD, "ES")
+
+
+def answering_no_data(*pairs: tuple[str, str]) -> Callable[..., httpx.Response | None]:
+    def override(
+        number: int, dataset: str, zone: str, request: httpx.Request
+    ) -> httpx.Response | None:
+        return httpx.Response(200, content=NO_DATA) if (dataset, zone) in pairs else None
+
+    return override
+
+
+def test_a_regular_run_with_empty_pairs_fails_at_the_end_naming_each(
+    root: str, settings: Settings, entsoe: FakeEntsoe, run: Run, logs: io.StringIO
+) -> None:
+    """AC-32, D-17, D-23: every other chunk is committed, then one error names both pairs."""
+    seed_coverage(root, settings, datetime(2026, 12, 15, 23, tzinfo=UTC))
+    entsoe.override = answering_no_data(LOAD_ES, PRICE_DE_LU)
+
+    with pytest.raises(ingest.NoDataError) as caught:
+        run(None, at=REGULAR_AT)
+
+    assert caught.value.pairs == (LOAD_ES, PRICE_DE_LU)  # run order
+    assert len(entsoe.requests) == 9  # the check came after every chunk
+    # Their watermarks are unchanged; every other pair's moved.
+    seeded = datetime(2026, 12, 15, 23, tzinfo=UTC)
+    expected = {(d, z): REGULAR_END - HOUR for d, z in PAIR_ORDER}
+    expected |= {LOAD_ES: seeded, PRICE_DE_LU: seeded}
+    assert coverage(root) == expected
+    assert silver(root, ACTUAL_LOAD, "ES") == [] and silver(root, DAY_AHEAD_PRICE, "DE-LU") == []
+    assert len(silver(root, ACTUAL_LOAD, "FR")) > 0 and len(silver(root, DAY_AHEAD_PRICE, "FR")) > 0
+
+    row = run_row(root)
+    assert row["status"] == "failed"
+    summary = str(row["error_summary"])
+    assert summary.startswith("run failed: NoDataError; no data for actual_load/ES, ")
+    assert "day_ahead_price/DE-LU" in summary
+    assert counts_of(row)[ACTUAL_LOAD]["chunks"] == 3
+    assert "empty_zones" not in counts_of(row)[ACTUAL_LOAD]  # that is the backfill's record
+    failed = [r for r in lines(logs) if r["event"] == "ingest run failed"]
+    assert [r["error_type"] for r in failed] == ["NoDataError"]
+    assert "actual_load/ES" in failed[0]["error"]
+    assert FAKE_TOKEN not in logs.getvalue() + summary
+
+
+def test_a_regular_run_whose_last_hours_are_missing_succeeds(
+    root: str, settings: Settings, entsoe: FakeEntsoe, run: Run
+) -> None:
+    """AC-33, FR-18: data for part of the window is accepted; the watermark goes to end - 1 h."""
+    seed_coverage(root, settings, datetime(2026, 12, 15, 23, tzinfo=UTC))
+
+    def lagging(dataset: str, zone: str, request: httpx.Request) -> bytes:
+        start, end = requested_window(request)
+        return windowed_between(dataset, zone, start, end - 3 * HOUR)  # the last 3 h not yet out
+
+    entsoe.serve = lagging
+
+    run(None, at=REGULAR_AT)
+
+    assert run_row(root)["status"] == "succeeded"
+    assert coverage(root) == {(d, z): REGULAR_END - HOUR for d, z in PAIR_ORDER}
+
+
+def test_a_technical_failure_is_not_replaced_by_the_no_data_check(
+    root: str, settings: Settings, entsoe: FakeEntsoe, run: Run
+) -> None:
+    """AC-37: a pair already empty, then a failing chunk: the run's error is the failure."""
+    seed_coverage(root, settings, datetime(2026, 12, 15, 23, tzinfo=UTC))
+
+    def override(
+        number: int, dataset: str, zone: str, request: httpx.Request
+    ) -> httpx.Response | None:
+        if (dataset, zone) == LOAD_ES:
+            return httpx.Response(200, content=NO_DATA)
+        if (dataset, zone) == (GENERATION_BY_TYPE, "FR"):
+            return httpx.Response(200, content=UNREAD)
+        return None
+
+    entsoe.override = override
+
+    with pytest.raises(Exception) as caught:
+        run(None, at=REGULAR_AT)
+
+    assert type(caught.value).__name__ == "DocumentError"
+    assert entsoe.pairs()[-1] == (GENERATION_BY_TYPE, "FR")  # nothing ran after it
+    row = run_row(root)
+    assert str(row["error_summary"]).startswith("run failed: DocumentError; stream generation_by")
+    assert "NoDataError" not in str(row["error_summary"])
 
 
 # --- reruns -----------------------------------------------------------------------------------
