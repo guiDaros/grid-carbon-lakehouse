@@ -1,6 +1,7 @@
-"""Hashes of EIA silver and quarantine records (specs/002, design.md "Data contracts").
+"""Hashes of silver and quarantine records, shared by every source (specs/002, specs/003).
 
-T6a holds only the two hashes; the Delta and Arrow schemas come with the writers (T7, T8).
+`value_hash` is the change detector of a silver row (`[value, units]`); `record_hash` is the
+quarantine key part. The Delta and Arrow schemas live with the writers of each source.
 
 Both hashes are SHA-256 over the UTF-8 bytes of a compact JSON text that is pure ASCII
 (`ensure_ascii=True`), so the digest does not depend on platform, locale or Python build.
@@ -41,8 +42,8 @@ def canonical_value_json(value: float | None, units: str | None) -> str:
 def value_hash(value: float | None, units: str | None) -> str:
     """Change detector of a silver row (D-19): SHA-256 hex of `canonical_value_json`.
 
-    It covers every non-key business column and tells NULL from a number. `is_forecast`
-    follows from the key, so it is left out.
+    It covers every non-key business column, `value` and `units`, and tells NULL from a
+    number. Columns that follow from the key (EIA `is_forecast`) are left out.
     """
     return _digest(canonical_value_json(value, units))
 

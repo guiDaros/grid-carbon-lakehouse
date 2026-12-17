@@ -28,7 +28,7 @@ from deltalake import DeltaTable, Schema
 from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
-from gridcarbon.arrow import strings, table_from, timestamps
+from gridcarbon.arrow import string_field, strings, table_from, timestamps
 from gridcarbon.config import Settings
 from gridcarbon.coverage import (
     AdvanceOutcome,
@@ -55,41 +55,37 @@ _log = structlog.get_logger(__name__)
 OPS_COMMIT_ATTEMPTS: Final = 5
 
 
-def _string(name: str, *, nullable: bool = False) -> DeltaField:
-    return DeltaField(name, PrimitiveType("string"), nullable=nullable)
-
-
 def _timestamp(name: str, *, nullable: bool = False) -> DeltaField:
     return DeltaField(name, PrimitiveType("timestamp"), nullable=nullable)
 
 
 WATERMARKS_SCHEMA: Final = Schema(
     [
-        _string("source"),
-        _string("route"),
-        _string("respondent"),
+        string_field("source"),
+        string_field("route"),
+        string_field("respondent"),
         _timestamp("covered_through"),
         _timestamp("updated_at"),
-        _string("run_id"),
+        string_field("run_id"),
     ]
 )
 WATERMARK_KEYS: Final[tuple[str, ...]] = ("source", "route", "respondent")
 
 PIPELINE_RUNS_SCHEMA: Final = Schema(
     [
-        _string("run_id"),
-        _string("source"),
-        _string("command"),
-        _string("mode"),
-        _string("status"),
+        string_field("run_id"),
+        string_field("source"),
+        string_field("command"),
+        string_field("mode"),
+        string_field("status"),
         _timestamp("requested_start", nullable=True),
         _timestamp("requested_end", nullable=True),
         _timestamp("effective_start", nullable=True),
         _timestamp("effective_end", nullable=True),
         _timestamp("started_at"),
         _timestamp("finished_at", nullable=True),
-        _string("route_counts"),
-        _string("error_summary", nullable=True),
+        string_field("route_counts"),
+        string_field("error_summary", nullable=True),
     ]
 )
 PIPELINE_RUNS_KEYS: Final[tuple[str, ...]] = ("run_id",)
@@ -129,7 +125,12 @@ class RunStatus(StrEnum):
 
 @dataclass(frozen=True)
 class StreamCounts:
-    """Counts of one stream in a run. `rows_fetched` is the sum of `ParsedChunk.rows_read`."""
+    """Counts of one stream in a run. `rows_fetched` is the sum of `ParsedChunk.rows_read`.
+
+    `empty_zones` (specs/003, D-35) names the respondents that had no data over the whole window
+    of a backfill; config values only. It is written to `route_counts` only when not empty, so
+    the rows of a source that never sets it are unchanged.
+    """
 
     chunks: int = 0
     pages: int = 0
@@ -137,6 +138,7 @@ class StreamCounts:
     inserted: int = 0
     updated: int = 0
     quarantined: int = 0
+    empty_zones: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,16 +146,23 @@ class RunError:
     """Why a run failed, built so that it cannot carry a URL, a body or an exception message.
 
     Only the exception class name, the stream, the chunk and the HTTP status are kept (NFR-3).
+    `detail` (specs/003) is text the caller builds from configuration values alone, such as a zone
+    name; never from an exception, a response or user input.
     """
 
     error_type: str
     stream: Stream | None = None
     chunk: TimeWindow | None = None
     status_code: int | None = None
+    detail: str | None = None
 
     @classmethod
     def from_exception(
-        cls, error: BaseException, stream: Stream | None = None, chunk: TimeWindow | None = None
+        cls,
+        error: BaseException,
+        stream: Stream | None = None,
+        chunk: TimeWindow | None = None,
+        detail: str | None = None,
     ) -> "RunError":
         """Take the class name and, if it has an integer `status_code`, that; nothing else."""
         status = getattr(error, "status_code", None)
@@ -162,12 +171,15 @@ class RunError:
             stream=stream,
             chunk=chunk,
             status_code=status if isinstance(status, int) else None,
+            detail=detail,
         )
 
     def summary(self) -> str:
         parts = [f"run failed: {self.error_type}"]
         if self.stream is not None:
             parts.append(f"stream {stream_name(self.stream)}")
+        if self.detail is not None:
+            parts.append(self.detail)
         if self.chunk is not None:
             start, end = self.chunk.start.isoformat(), self.chunk.end.isoformat()
             parts.append(f"chunk [{start}, {end})")
@@ -343,9 +355,16 @@ def record_run(root: str, settings: Settings, run: PipelineRun) -> None:
     retry_on_conflict(attempt, attempts=OPS_COMMIT_ATTEMPTS)
 
 
+def _counts_json(counts: StreamCounts) -> dict[str, object]:
+    fields: dict[str, object] = asdict(counts)
+    if not counts.empty_zones:
+        del fields["empty_zones"]
+    return fields
+
+
 def _pipeline_runs_table(run: PipelineRun) -> Table:
     counts = json.dumps(
-        {stream_name(stream): asdict(value) for stream, value in run.route_counts.items()},
+        {stream_name(stream): _counts_json(value) for stream, value in run.route_counts.items()},
         separators=(",", ":"),
         sort_keys=True,
     )

@@ -1,6 +1,7 @@
 """Arrow column and table builders shared by every writer (specs/003, D-14).
 
-Moved from `sources/eia/writers.py` and `ops.py`, which held equivalent copies. Columns are
+Moved from `sources/eia/writers.py` and `ops.py`, which held equivalent copies; `string_field`
+replaces the `_string` copies of `ops.py`, `quarantine.py` and the source writers. Columns are
 built from integers, as `arro3` cannot convert `datetime` or `date` (`delta_io` module
 docstring, D-34).
 """
@@ -10,7 +11,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from arro3.core import Array, DataType, Table
+from deltalake import Field as DeltaField
 from deltalake import Schema
+from deltalake.schema import PrimitiveType
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND: Final = timedelta(microseconds=1)
@@ -33,6 +36,11 @@ def strings(values: Sequence[str | None]) -> Array:
 
 def longs(values: Sequence[int]) -> Array:
     return Array(list(values), DataType.int64())
+
+
+def string_field(name: str, *, nullable: bool = False) -> DeltaField:
+    """A Delta string column; not nullable unless asked."""
+    return DeltaField(name, PrimitiveType("string"), nullable=nullable)
 
 
 def table_from(schema: Schema, columns: list[Array]) -> Table:
