@@ -6,18 +6,19 @@
 
 Terms: a **window** is `[start, end)` in UTC hours. The only **dataset** is `weather_hourly`. A **source time** is one entry of `hourly.time`. A **row** is one hour of one zone, built from two consecutive source times (D-9). The run's **end** is the effective window's end.
 
-What is known about Open-Meteo, from the four pages read on 2026-12-21 (`/en/docs`, `/en/docs/historical-forecast-api`, `/en/terms`, `/en/licence`). No API request was made.
+What is known about Open-Meteo, from the four pages read on 2026-12-21 (`/en/docs`, `/en/docs/historical-forecast-api`, `/en/terms`, `/en/licence`). No API request was made for this table; "Recorded" rows come from the recorder run of the same day (`docs/sources.md`).
 
 | Item | State |
 |---|---|
 | Hosts and path | **Documented:** `/v1/forecast` on `api.open-meteo.com` (the host name itself is not on the pages' text: **not verified**) and `historical-forecast-api.open-meteo.com` ("API is identical", only the host differs) |
-| Parameters `latitude`, `longitude`, `hourly`, `wind_speed_unit=ms`, `timezone` (default GMT), `past_days` 0–92, `forecast_days` 0–16, `past_hours`, `forecast_hours`, `start_date`/`end_date`, `start_hour`/`end_hour` | **Documented.** Inclusiveness of `end_hour` / `end_date` **not stated** |
+| Parameters `latitude`, `longitude`, `hourly`, `wind_speed_unit=ms`, `timezone` (default GMT), `past_days` 0–92, `forecast_days` 0–16, `past_hours`, `forecast_hours`, `start_date`/`end_date`, `start_hour`/`end_hour` | **Documented.** Inclusiveness not stated in the docs; `end_hour` **recorded** as inclusive (D-19) |
 | Variables and valid time | **Documented:** temperature, wind and cloud cover are instant; `shortwave_radiation` is the preceding hour's mean |
-| `wind_speed_100m` | Listed on the historical page; **not** in the Forecast API's list (OQ-1) |
+| `wind_speed_100m` | Listed on the historical page; not in the Forecast API's list; **recorded** as served (D-20) |
 | Response shape | **Documented:** `utc_offset_seconds`, `timezone`, `hourly.time` plus one array per variable, `hourly_units`; grid-cell `latitude`/`longitude` differ from the request |
 | Errors | **Documented:** HTTP 400 with `{"error": true, "reason": ...}` |
 | Stitching | **Documented:** each model run is stitched to the previous one; historical coverage from about 2021/2022; model versions change over time |
-| Past hours changing between runs; nulls; unit strings; earliest date per point; `Retry-After` | **Not verified** (OQ-2, OQ-4 to OQ-6) |
+| Nulls, unit strings, error body, earliest dates, host agreement | **Recorded** (D-21 to D-24) |
+| Past hours changing between runs; `Retry-After` | **Not verified** (OQ-4) |
 | Limits, licence | **Documented** (D-13) |
 
 ## Components & files
@@ -62,8 +63,8 @@ No new dependency.
 | Constant | Value | Source |
 |---|---|---|
 | Points | the five of D-1 | D-1 |
-| Variables and expected units | `temperature_2m` °C, `wind_speed_10m` m/s, `wind_speed_100m` m/s, `shortwave_radiation` W/m², `cloud_cover` % (strings confirmed by the recorder, OQ-6) | D-2 |
-| Valid ranges (proposed) | temperature −90 to 60; wind 0 to 150; radiation 0 to 1500; cloud 0 to 100 | Sanity limits |
+| Variables and expected units | `temperature_2m` °C, `wind_speed_10m` m/s, `wind_speed_100m` m/s, `shortwave_radiation` W/m², `cloud_cover` % (D-21) | D-2 |
+| Valid ranges (D-25) | temperature −90 to 60; wind 0 to 150; radiation 0 to 1500; cloud 0 to 100 | Sanity limits |
 | Minimum interval between request starts | 1 s | D-13 |
 | Reprocessing window; maximum gap | 72 h; 7 days | D-6 |
 | Forecast horizon | 48 h | D-3 |
@@ -71,16 +72,16 @@ No new dependency.
 | Maximum quarantine share | 5% (shared) | D-5 |
 | Attempts; backoff; `Retry-After` cap; timeout | 5; 1 to 60 s; 60 s; 30 s (shared) | NFR-2, NFR-6 |
 
-**Requests.** Common parameters: `latitude`, `longitude`, `hourly=temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover` (`wind_speed_120m` in place of `wind_speed_100m` on both hosts if D-17 applies; the silver columns follow), `wind_speed_unit=ms`, `timezone=GMT`. `models`, `cell_selection` and `elevation` are not sent.
+**Requests.** Common parameters: `latitude`, `longitude`, `hourly=temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover` (D-17 does not apply, D-20), `wind_speed_unit=ms`, `timezone=GMT`. `models`, `cell_selection` and `elevation` are not sent.
 
 Both modes send `start_hour` and `end_hour` (`YYYY-MM-DDTHH:00`), never `past_days` or `forecast_days` (D-3).
 
-| Mode | Host | `start_hour` | `end_hour` (if inclusive) |
+| Mode | Host | `start_hour` | `end_hour` (inclusive, D-19) |
 |---|---|---|---|
 | Regular | Forecast | `start` | `end + 48h`. One request per zone |
 | Backfill | Historical Forecast | chunk start | chunk end |
 
-In both, the last source time is the extra one D-9 needs for the radiation of the last row. Inclusiveness is assumed until the recorder shows it (OQ-3); if `end_hour` is exclusive, the planner sends one hour later. The parser keeps only rows that start in the request window.
+In both, the last source time is the extra one D-9 needs for the radiation of the last row. `end_hour` is inclusive (D-19). The parser keeps only rows that start in the request window.
 
 **Planner** (pure; `now` and coverage passed in)
 - Regular: `end = floor_hour(now)`; `regular_window` over the five zones; request window `[start, end + 48h)`, one chunk. The gap rule bounds it at 9 days.
@@ -194,12 +195,7 @@ Unit tests use `respx`, recorded fixtures, injected clock and sleep and local De
 
 Also: a full run twice over `az://`.
 
-**Recorder (D-14).** Run by Claude Code; writes each body as received with a `.meta.json` (status, params, host, time). Small windows:
-1. each zone on both hosts, a recent day (OQ-1, OQ-6);
-2. the same past window on both hosts, and the Forecast request repeated after a model update (OQ-4);
-3. `start_hour` / `end_hour` on both hosts, inclusiveness (OQ-3); if the Forecast API does not serve `wind_speed_100m`, apply D-17 and record again with `wind_speed_120m`;
-4. probes for the earliest date, a future date on the historical host, the latest past hour (OQ-2, OQ-5);
-5. one unknown variable (HTTP 400).
+**Recorder (D-14).** Run by Claude Code on 2026-12-21; writes each body as received with a `.meta.json` (URL, params, status, time). 30 cases: a `wind_speed_100m` probe on the Forecast API (D-17); each zone on both hosts over overlapping windows; each zone on 2016-01-01, 2021-01-01 and 2022-01-01; a date before 2016, a far future date and the hours around now on the historical host; one unknown variable (HTTP 400). Results: `docs/sources.md`.
 
 **Real run (AC-25).** Run by Claude Code against a throwaway local lake: backfill of one day, regular run, rerun, and a second rerun after a model update (OQ-4). Counts go to `docs/sources.md`.
 

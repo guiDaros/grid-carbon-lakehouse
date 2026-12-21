@@ -8,11 +8,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
-      # Recorded EIA and ENTSO-E bytes must stay as received (specs/002 D-35, specs/003 D-15).
+      # Recorded source bytes must stay as received (specs/002 D-35, specs/003 D-15, specs/004 D-14).
       - id: trailing-whitespace
-        exclude: ^tests/fixtures/(eia|entsoe)/
+        exclude: ^tests/fixtures/(eia|entsoe|openmeteo)/
       - id: end-of-file-fixer
-        exclude: ^tests/fixtures/(eia|entsoe)/
+        exclude: ^tests/fixtures/(eia|entsoe|openmeteo)/
       - id: check-yaml
       - id: check-toml
       - id: check-merge-conflict

@@ -2,3 +2,5 @@
 tests/fixtures/eia/** -text
 # Recorded ENTSO-E bytes: no line-ending conversion (specs/003, D-15).
 tests/fixtures/entsoe/** -text
+# Recorded Open-Meteo bytes: no line-ending conversion (specs/004, D-14).
+tests/fixtures/openmeteo/** -text

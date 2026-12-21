@@ -48,6 +48,9 @@ Known limitations:
 
 Licence: ENTSO-E's terms of use for re-use of these three datasets are not confirmed (see [`docs/sources.md`](docs/sources.md), OQ-13). Raw ENTSO-E responses are therefore never committed; the test fixtures in `tests/fixtures/entsoe/` keep the original structure but hold synthetic values. Read the current terms and cite the source before anything built on this data is published.
 
+## Weather data
+Weather comes from [Open-Meteo](https://open-meteo.com/) (model output, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), used here non-commercially). The responses in `tests/fixtures/openmeteo/` are committed as received. Ingestion is in progress ([spec 004](specs/004-openmeteo-ingestion/requirements.md)).
+
 ## Future
 Ideas deliberately left out of scope are listed here.
 - Rebuild silver from bronze.

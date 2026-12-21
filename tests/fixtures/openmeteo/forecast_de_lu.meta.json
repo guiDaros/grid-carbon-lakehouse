@@ -1,0 +1,39 @@
+{
+  "case": "forecast_de_lu",
+  "expect": "data",
+  "zone": "DE-LU",
+  "url": "https://api.open-meteo.com/v1/forecast",
+  "params": [
+    [
+      "latitude",
+      "51.31"
+    ],
+    [
+      "longitude",
+      "9.49"
+    ],
+    [
+      "hourly",
+      "temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover"
+    ],
+    [
+      "wind_speed_unit",
+      "ms"
+    ],
+    [
+      "timezone",
+      "GMT"
+    ],
+    [
+      "start_hour",
+      "2026-12-18T12:00"
+    ],
+    [
+      "end_hour",
+      "2026-12-23T12:00"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "application/json; charset=utf-8",
+  "recorded_at": "2026-12-21T12:40:54.657819+00:00"
+}
