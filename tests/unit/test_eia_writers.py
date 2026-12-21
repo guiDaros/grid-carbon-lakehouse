@@ -16,6 +16,7 @@ from arro3.core import Array, DataType, Table
 from deltalake import DeltaTable
 from pydantic import SecretStr
 
+from gridcarbon.bronze import BRONZE_SCHEMA
 from gridcarbon.config import Settings, load_settings
 from gridcarbon.coverage import Stream
 from gridcarbon.delta_io import (
@@ -43,7 +44,6 @@ from gridcarbon.sources.eia.client import Page
 from gridcarbon.sources.eia.parser import ParsedChunk, parse_chunk
 from gridcarbon.sources.eia.planner import FUEL_TYPE, INTERCHANGE, REGION_FORECAST, REGION_REALISED
 from gridcarbon.sources.eia.writers import (
-    BRONZE_SCHEMA,
     RunWindows,
     append_bronze,
     bronze_table,

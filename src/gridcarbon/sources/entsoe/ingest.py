@@ -23,6 +23,9 @@ A chunk "has data" when at least one silver row starts in `[chunk.start, min(chu
 what lies before the chunk or at or after `end` (`A44` returns whole local days, D-32) is stored
 but does not count (D-17).
 
+The run around the chunks (`pipeline_runs`, run context, failure record) and the empty-pair rules
+are `gridcarbon.run`.
+
 `ops.pipeline_runs` gets `running` after planning and `succeeded` or `failed` at the end; a run
 whose planning failed writes `failed` once. The row never holds an exception message; a failed
 chunk adds the zone name, which comes from configuration. Any `BaseException` but `SystemExit`
@@ -37,10 +40,9 @@ check, so the check never replaces its error (AC-37).
 """
 
 import time
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Final
 
 import httpx
@@ -48,23 +50,23 @@ import structlog
 from pydantic import SecretStr
 
 from gridcarbon.config import ConfigError, Settings
-from gridcarbon.coverage import Mode, PlanError, Stream
-from gridcarbon.logging import run_context
+from gridcarbon.coverage import Mode, PlanError, Stream, coverage_chunk
 from gridcarbon.ops import (
     PipelineRun,
-    RunError,
-    RunStatus,
     StreamCounts,
     advance_watermarks,
     read_coverage,
     record_run,
 )
 from gridcarbon.quarantine import QuarantineShareError, check_quarantine_share, merge_quarantine
+from gridcarbon.run import NoDataError as NoDataError  # re-exported: a run of this source raises it
+from gridcarbon.run import RunState, note_empty_pairs, require_data, run_pipeline, utc_now
+from gridcarbon.run import error_fields as _error_fields
 from gridcarbon.sources.entsoe.client import EntsoeClient, EntsoeError, route_label
 from gridcarbon.sources.entsoe.config import SOURCE
 from gridcarbon.sources.entsoe.documents import DocumentError, Kind, classify, require_utf8
 from gridcarbon.sources.entsoe.parser import parse_chunk
-from gridcarbon.sources.entsoe.planner import PairPlan, Plan, coverage_chunk, plan
+from gridcarbon.sources.entsoe.planner import PairPlan, Plan, plan
 from gridcarbon.sources.entsoe.writers import (
     append_bronze,
     merge_silver,
@@ -75,20 +77,6 @@ from gridcarbon.sources.entsoe.writers import (
 from gridcarbon.windows import TimeWindow, WindowError
 
 COMMAND: Final = "ingest entsoe"
-
-
-class NoDataError(Exception):
-    """A regular run in which some (dataset, zone) pairs had no data over their whole window.
-
-    `pairs` and the message come from configuration (dataset and zone names) only.
-    """
-
-    def __init__(self, pairs: Sequence[tuple[str, str]]) -> None:
-        self.pairs = tuple(pairs)
-        self.detail = "no data for " + ", ".join(f"{d}/{z}" for d, z in self.pairs)
-        super().__init__(
-            f"no data over the whole window: {', '.join(f'{d}/{z}' for d, z in pairs)}"
-        )
 
 
 # Errors whose message is built by our code from fixed text, route names, counts, dates and
@@ -107,16 +95,9 @@ _SAFE_MESSAGE_ERRORS: Final = (
 _log = structlog.get_logger(__name__)
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def error_fields(error: BaseException) -> dict[str, object]:
     """The only fields of an error that may be logged: its class and, if safe, its message."""
-    fields: dict[str, object] = {"error_type": type(error).__name__}
-    if isinstance(error, _SAFE_MESSAGE_ERRORS):
-        fields["error"] = str(error)
-    return fields
+    return _error_fields(error, _SAFE_MESSAGE_ERRORS)
 
 
 @dataclass(frozen=True)
@@ -125,6 +106,10 @@ class _Position:
 
     pair: PairPlan
     chunk: TimeWindow
+
+    @property
+    def stream(self) -> Stream:
+        return self.pair.dataset.stream
 
     def detail(self) -> str:
         return f"zone {self.pair.zone.name}"
@@ -145,7 +130,7 @@ def run_ingest(
     *,
     run_id: str,
     requested: TimeWindow | None,
-    now: Callable[[], datetime] = _utc_now,
+    now: Callable[[], datetime] = utc_now,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
@@ -160,119 +145,77 @@ def run_ingest(
     watermarks and `started_at`; it is read again only for `finished_at` and for each bronze
     append (`ingested_at`, which also sets the partition).
     """
-    run_at = now()
-    mode = Mode.REGULAR if requested is None else Mode.BACKFILL
-    run = PipelineRun(
-        run_id=run_id,
+
+    def execute(run: PipelineRun, planned: Plan, state: RunState[_Position]) -> None:
+        _run_chunks(root, settings, token, run, planned, state, now=now, clock=clock, sleep=sleep)
+
+    run_pipeline(
+        root,
+        settings,
         source=SOURCE,
         command=COMMAND,
-        mode=mode,
-        status=RunStatus.RUNNING,
-        started_at=run_at,
+        run_id=run_id,
         requested=requested,
-    )
-    with run_context(run_id=run_id, source=SOURCE), _requested_context(requested):
-        try:
-            # A backfill does not read coverage (design.md "Planner").
-            coverage = read_coverage(root, settings, SOURCE) if requested is None else {}
-            planned = plan(requested, run_at, coverage)
-        except SystemExit:
-            raise
-        except BaseException as error:
-            _record_failure(root, settings, run, RunError.from_exception(error), now())
-            _log.error("ingest run failed", mode=mode.value, **error_fields(error))
-            raise
-
-        with run_context(
-            run_id=run_id,
-            source=SOURCE,
-            window_start=planned.effective.start,
-            window_end=planned.effective.end,
-        ):
-            _run_planned(
-                root,
-                settings,
-                token,
-                replace(run, effective=planned.effective),
-                planned,
-                now=now,
-                clock=clock,
-                sleep=sleep,
-            )
-
-
-def _requested_context(requested: TimeWindow | None) -> AbstractContextManager[object]:
-    """Binds `requested_start` and `requested_end` in a backfill, nothing in a regular run."""
-    if requested is None:
-        return structlog.contextvars.bound_contextvars()
-    return structlog.contextvars.bound_contextvars(
-        requested_start=requested.start.isoformat(),
-        requested_end=requested.end.isoformat(),
+        now=now,
+        log=_log,
+        read_coverage=read_coverage,
+        record_run=record_run,
+        plan=plan,
+        streams=lambda planned: [pair.dataset.stream for pair in planned.pairs],
+        execute=execute,
+        error_fields=error_fields,
+        failure_detail=_failure_detail,
     )
 
 
-def _run_planned(
+def _run_chunks(
     root: str,
     settings: Settings,
     token: SecretStr,
     run: PipelineRun,
     planned: Plan,
+    state: RunState[_Position],
     *,
     now: Callable[[], datetime],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
 ) -> None:
-    """Every chunk of the plan, between the `running` and the final `pipeline_runs` write."""
-    counts = {pair.dataset.stream: StreamCounts() for pair in planned.pairs}
+    """Every chunk of the plan, then the end-of-run step over the (dataset, zone) pairs."""
     # (dataset, zone) pairs for which some chunk had data.
     with_data: set[tuple[str, str]] = set()
-    position: _Position | None = None
-    try:
-        record_run(root, settings, run)
-        _log.info("ingest run planned", mode=run.mode.value)
-        with httpx.Client() as http:
-            # One client for the whole run, so the throttle holds per process (D-8, NFR-1).
-            client = EntsoeClient(http, token, clock=clock, sleep=sleep)
-            for pair in planned.pairs:
-                for chunk in pair.chunks:
-                    position = _Position(pair, chunk)
-                    _ingest_chunk(
-                        root, settings, client, run, planned, pair, chunk, counts, with_data, now
-                    )
-                    position = None
-        # After every chunk ran, so that the other pairs' data and watermarks are committed (D-23).
-        if run.mode is Mode.BACKFILL:
-            _note_empty_pairs(planned, with_data, counts)
-        else:
-            _require_data(planned, with_data)
-    except SystemExit:
-        raise
-    except BaseException as error:
-        _record_failure(
-            root,
-            settings,
-            replace(run, route_counts=counts),
-            RunError.from_exception(
-                error,
-                position.pair.dataset.stream if position else None,
-                position.chunk if position else None,
-                _failure_detail(position, error),
+    with httpx.Client() as http:
+        # One client for the whole run, so the throttle holds per process (D-8, NFR-1).
+        client = EntsoeClient(http, token, clock=clock, sleep=sleep)
+        for pair in planned.pairs:
+            for chunk in pair.chunks:
+                state.position = _Position(pair, chunk)
+                _ingest_chunk(
+                    root,
+                    settings,
+                    client,
+                    run,
+                    planned,
+                    pair,
+                    chunk,
+                    state.counts,
+                    with_data,
+                    now,
+                )
+                state.position = None
+    # After every chunk ran, so that the other pairs' data and watermarks are committed (D-23).
+    pairs = [(pair.dataset.stream, pair.zone.name) for pair in planned.pairs]
+    if run.mode is Mode.BACKFILL:
+        note_empty_pairs(
+            pairs,
+            with_data,
+            state.counts,
+            log=_log,
+            message=(
+                "no data over the whole window of a backfill; a wrong EIC code answers the same way"
             ),
-            now(),
         )
-        _log.error(
-            "ingest run failed", **(position.fields() if position else {}), **error_fields(error)
-        )
-        raise
-
-    # Outside the `try`: if this write fails the row stays `running` (design.md, known
-    # limitation), and the error propagates.
-    record_run(
-        root,
-        settings,
-        replace(run, status=RunStatus.SUCCEEDED, finished_at=now(), route_counts=counts),
-    )
-    _log.info("ingest run succeeded", mode=run.mode.value)
+    else:
+        require_data(pairs, with_data)
 
 
 def _ingest_chunk(
@@ -388,22 +331,6 @@ def _bump(
     )
 
 
-def _empty_pairs(planned: Plan, with_data: set[tuple[str, str]]) -> list[tuple[str, str]]:
-    """The (dataset, zone) names, in run order, of the pairs without data in any chunk."""
-    return [
-        (pair.dataset.name, pair.zone.name)
-        for pair in planned.pairs
-        if (pair.dataset.name, pair.zone.name) not in with_data
-    ]
-
-
-def _require_data(planned: Plan, with_data: set[tuple[str, str]]) -> None:
-    """D-17, D-23: fail a regular run, naming every pair with no data over its whole window."""
-    empty = _empty_pairs(planned, with_data)
-    if empty:
-        raise NoDataError(empty)
-
-
 def _failure_detail(position: _Position | None, error: BaseException) -> str | None:
     """Config-only text for `RunError.detail`: the zone of a failed chunk, or the empty pairs.
 
@@ -414,44 +341,3 @@ def _failure_detail(position: _Position | None, error: BaseException) -> str | N
             return f"{position.detail()}; {error}"
         return position.detail()
     return error.detail if isinstance(error, NoDataError) else None
-
-
-def _note_empty_pairs(
-    planned: Plan, with_data: set[tuple[str, str]], counts: dict[Stream, StreamCounts]
-) -> None:
-    """D-35: log, and record in `route_counts`, each pair of a backfill with no data at all.
-
-    Names come from configuration only. The run still succeeds.
-    """
-    for pair in planned.pairs:
-        if (pair.dataset.name, pair.zone.name) in with_data:
-            continue
-        stream = pair.dataset.stream
-        counts[stream] = replace(
-            counts[stream], empty_zones=(*counts[stream].empty_zones, pair.zone.name)
-        )
-        _log.warning(
-            "no data over the whole window of a backfill; a wrong EIC code answers the same way",
-            dataset=pair.dataset.name,
-            zone=pair.zone.name,
-        )
-
-
-def _record_failure(
-    root: str, settings: Settings, run: PipelineRun, error: RunError, finished_at: datetime
-) -> None:
-    """Record the run as `failed`. A failure to do so is logged and never replaces `error`.
-
-    `BaseException` too: a second Ctrl+C or a panic while recording must not take the place of
-    the error that stopped the run.
-    """
-    try:
-        record_run(
-            root,
-            settings,
-            replace(run, status=RunStatus.FAILED, finished_at=finished_at, error=error),
-        )
-    except SystemExit:
-        raise
-    except BaseException as record_error:
-        _log.error("could not record the failed run", error_type=type(record_error).__name__)

@@ -12,14 +12,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from gridcarbon.coverage import (
-    HOUR,
-    FutureEndError,
-    GapTooLargeError,
-    MissingCoverageError,
     Mode,
+    backfill_window,
     floor_hour,
-    require_aligned,
-    require_hour,
+    regular_window,
     split,
 )
 from gridcarbon.sources.entsoe.config import (
@@ -69,11 +65,17 @@ def plan(
     """
     current_hour = floor_hour(now)
     if requested is None:
-        effective = _regular_window(current_hour, coverage)
+        effective = regular_window(
+            current_hour,
+            coverage,
+            [(dataset.name, zone.name) for dataset in DATASETS for zone in ZONES],
+            reprocessing=REPROCESSING_WINDOW,
+            max_gap=MAX_GAP,
+        )
         day_ahead_end = effective.end + DAY_AHEAD_HORIZON
         mode = Mode.REGULAR
     else:
-        effective = _backfill_window(requested, current_hour)
+        effective = backfill_window(requested, current_hour, reprocessing=REPROCESSING_WINDOW)
         day_ahead_end = effective.end
         mode = Mode.BACKFILL
 
@@ -94,49 +96,6 @@ def plan(
 def chunk(window: TimeWindow) -> tuple[TimeWindow, ...]:
     """Split `window` into contiguous slices of at most `CHUNK_SIZE`, oldest first."""
     return split(window, CHUNK_SIZE)
-
-
-def coverage_chunk(window: TimeWindow, end: datetime) -> TimeWindow | None:
-    """The part of chunk `window` before the run's `end`, for the watermark call; else `None`.
-
-    `covered_through` is then never later than `end - 1h` (FR-14, D-16). A chunk starting at or
-    after `end` (`A44` beyond the window) makes no call.
-    """
-    require_aligned(window)
-    require_hour("end", end)
-    if window.start >= end:
-        return None
-    return TimeWindow(window.start, min(window.end, end))
-
-
-def _regular_window(end: datetime, coverage: Mapping[tuple[str, str], datetime]) -> TimeWindow:
-    """FR-4, D-7: start from the least-covered pair, re-pulling at least 72 hours."""
-    pairs = [(dataset.name, zone.name) for dataset in DATASETS for zone in ZONES]
-    missing = [pair for pair in pairs if pair not in coverage]
-    if missing:
-        names = ", ".join(f"{dataset}/{zone}" for dataset, zone in missing)
-        raise MissingCoverageError(
-            f"no coverage watermark for {names}; run a backfill with --start and --end first"
-        )
-    base = min(require_hour("covered_through", coverage[pair]) for pair in pairs)
-    gap = end - (base + HOUR)
-    if gap > MAX_GAP:
-        raise GapTooLargeError(
-            f"coverage ends at {base.isoformat()}, {gap} before {end.isoformat()}, more than "
-            f"{MAX_GAP}; run a backfill with --start {(base + HOUR).isoformat()}"
-        )
-    return TimeWindow(min(base + HOUR, end - REPROCESSING_WINDOW), end)
-
-
-def _backfill_window(requested: TimeWindow, current_hour: datetime) -> TimeWindow:
-    """FR-2, FR-3, D-7: an aligned window ending no later than the current hour, padded."""
-    require_aligned(requested)
-    if requested.end > current_hour:
-        raise FutureEndError(
-            f"--end {requested.end.isoformat()} is later than the current hour; "
-            f"the latest accepted --end is {current_hour.isoformat()}"
-        )
-    return TimeWindow(requested.start - REPROCESSING_WINDOW, requested.end)
 
 
 def _pair_plan(dataset: Dataset, zone: Zone, window: TimeWindow) -> PairPlan:

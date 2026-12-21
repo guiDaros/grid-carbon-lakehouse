@@ -15,14 +15,12 @@ from typing import Final
 
 from gridcarbon.coverage import (
     HOUR,
-    FutureEndError,
-    GapTooLargeError,
-    MissingCoverageError,
     Mode,
     Stream,
+    backfill_window,
     floor_hour,
+    regular_window,
     require_aligned,
-    require_hour,
     split,
 )
 from gridcarbon.sources.eia.config import (
@@ -79,11 +77,17 @@ def plan(
     """
     current_hour = floor_hour(now)
     if requested is None:
-        effective = _regular_window(current_hour, coverage)
+        effective = regular_window(
+            current_hour,
+            coverage,
+            [(route, respondent) for route in ROUTES for respondent in RESPONDENTS],
+            reprocessing=REPROCESSING_WINDOW,
+            max_gap=MAX_GAP,
+        )
         forecast_end = effective.end + FORECAST_HORIZON
         mode = Mode.REGULAR
     else:
-        effective = _backfill_window(requested, current_hour)
+        effective = backfill_window(requested, current_hour, reprocessing=REPROCESSING_WINDOW)
         forecast_end = effective.end
         mode = Mode.BACKFILL
 
@@ -105,36 +109,6 @@ def request_labels(window: TimeWindow) -> tuple[str, str]:
     """EIA `start` and `end` labels, both inclusive, for `window` (D-5, D-28)."""
     require_aligned(window)
     return (window.start + HOUR).strftime(LABEL_FORMAT), window.end.strftime(LABEL_FORMAT)
-
-
-def _regular_window(end: datetime, coverage: Mapping[tuple[str, str], datetime]) -> TimeWindow:
-    """D-29, D-37, D-38: start from the least-covered pair, re-pulling at least 72 hours."""
-    pairs = [(route, respondent) for route in ROUTES for respondent in RESPONDENTS]
-    missing = [pair for pair in pairs if pair not in coverage]
-    if missing:
-        names = ", ".join(f"{route}/{respondent}" for route, respondent in missing)
-        raise MissingCoverageError(
-            f"no coverage watermark for {names}; run a backfill with --start and --end first"
-        )
-    base = min(require_hour("covered_through", coverage[pair]) for pair in pairs)
-    gap = end - (base + HOUR)
-    if gap > MAX_GAP:
-        raise GapTooLargeError(
-            f"coverage ends at {base.isoformat()}, {gap} before {end.isoformat()}, more than "
-            f"{MAX_GAP}; run a backfill with --start {(base + HOUR).isoformat()}"
-        )
-    return TimeWindow(min(base + HOUR, end - REPROCESSING_WINDOW), end)
-
-
-def _backfill_window(requested: TimeWindow, current_hour: datetime) -> TimeWindow:
-    """D-17, D-23, D-39: an aligned window ending no later than the current hour, padded."""
-    require_aligned(requested)
-    if requested.end > current_hour:
-        raise FutureEndError(
-            f"--end {requested.end.isoformat()} is later than the current hour; "
-            f"the latest accepted --end is {current_hour.isoformat()}"
-        )
-    return TimeWindow(requested.start - REPROCESSING_WINDOW, requested.end)
 
 
 def _stream_plan(stream: Stream, window: TimeWindow) -> StreamPlan:

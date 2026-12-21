@@ -14,6 +14,8 @@ For each stream, then each chunk, oldest first (design.md "Flow"):
 6. `MERGE` silver;
 7. advance the coverage watermarks (D-38; nothing for the `DF` stream).
 
+The run around the chunks (`pipeline_runs`, run context, failure record) is `gridcarbon.run`.
+
 The first failure stops the run: no later step of that chunk and no later chunk runs, and what
 earlier chunks committed stays. So a watermark can never move past a failed chunk. Tables are
 opened only when a step has something to write to them.
@@ -25,9 +27,8 @@ whose planning failed writes `failed` once. The row never holds an exception mes
 
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager
-from dataclasses import replace
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Final
 
 import httpx
@@ -35,18 +36,17 @@ import structlog
 from pydantic import SecretStr
 
 from gridcarbon.config import ConfigError, Settings
-from gridcarbon.coverage import Mode, PlanError, Stream
-from gridcarbon.logging import run_context
+from gridcarbon.coverage import PlanError, Stream
 from gridcarbon.ops import (
     PipelineRun,
-    RunError,
-    RunStatus,
     StreamCounts,
     advance_watermarks,
     read_coverage,
     record_run,
 )
 from gridcarbon.quarantine import QuarantineShareError, check_quarantine_share, merge_quarantine
+from gridcarbon.run import RunState, run_pipeline, utc_now
+from gridcarbon.run import error_fields as _error_fields
 from gridcarbon.sources.eia.client import EiaClient, EiaError
 from gridcarbon.sources.eia.config import PAGE_LENGTH, RESPONDENTS
 from gridcarbon.sources.eia.parser import parse_chunk
@@ -78,16 +78,20 @@ _SAFE_MESSAGE_ERRORS: Final = (
 _log = structlog.get_logger(__name__)
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def error_fields(error: BaseException) -> dict[str, object]:
     """The only fields of an error that may be logged: its class and, if safe, its message."""
-    fields: dict[str, object] = {"error_type": type(error).__name__}
-    if isinstance(error, _SAFE_MESSAGE_ERRORS):
-        fields["error"] = str(error)
-    return fields
+    return _error_fields(error, _SAFE_MESSAGE_ERRORS)
+
+
+@dataclass(frozen=True)
+class _Position:
+    """Where a run is, for the failure record and the log: a stream and one of its chunks."""
+
+    stream: Stream
+    chunk: TimeWindow
+
+    def fields(self) -> dict[str, object]:
+        return _position_fields((self.stream, self.chunk))
 
 
 def run_ingest(
@@ -98,7 +102,7 @@ def run_ingest(
     run_id: str,
     requested: TimeWindow | None,
     page_length: int = PAGE_LENGTH,
-    now: Callable[[], datetime] = _utc_now,
+    now: Callable[[], datetime] = utc_now,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
@@ -113,118 +117,73 @@ def run_ingest(
     watermarks and `started_at`; it is read again only for `finished_at` and for each bronze
     append (`ingested_at`).
     """
-    run_at = now()
-    mode = Mode.REGULAR if requested is None else Mode.BACKFILL
-    run = PipelineRun(
-        run_id=run_id,
+
+    def execute(run: PipelineRun, planned: Plan, state: RunState[_Position]) -> None:
+        _run_chunks(
+            root,
+            settings,
+            key,
+            run,
+            planned,
+            state,
+            page_length=page_length,
+            now=now,
+            clock=clock,
+            sleep=sleep,
+        )
+
+    run_pipeline(
+        root,
+        settings,
         source=SOURCE_NAME,
         command=COMMAND,
-        mode=mode,
-        status=RunStatus.RUNNING,
-        started_at=run_at,
+        run_id=run_id,
         requested=requested,
-    )
-    with run_context(run_id=run_id, source=SOURCE_NAME), _requested_context(requested):
-        try:
-            # A backfill does not read coverage (design.md "Window planner").
-            coverage = read_coverage(root, settings, SOURCE_NAME) if requested is None else {}
-            planned = plan(requested, run_at, coverage)
-        except SystemExit:
-            raise
-        except BaseException as error:
-            _record_failure(root, settings, run, RunError.from_exception(error), now())
-            _log.error("ingest run failed", mode=mode.value, **error_fields(error))
-            raise
-
-        with run_context(
-            run_id=run_id,
-            source=SOURCE_NAME,
-            window_start=planned.effective.start,
-            window_end=planned.effective.end,
-        ):
-            _run_planned(
-                root,
-                settings,
-                key,
-                replace(run, effective=planned.effective),
-                planned,
-                page_length=page_length,
-                now=now,
-                clock=clock,
-                sleep=sleep,
-            )
-
-
-def _requested_context(requested: TimeWindow | None) -> AbstractContextManager[object]:
-    """Binds `requested_start` and `requested_end` in a backfill, nothing in a regular run."""
-    if requested is None:
-        return structlog.contextvars.bound_contextvars()
-    return structlog.contextvars.bound_contextvars(
-        requested_start=requested.start.isoformat(),
-        requested_end=requested.end.isoformat(),
+        now=now,
+        log=_log,
+        read_coverage=read_coverage,
+        record_run=record_run,
+        plan=plan,
+        streams=lambda planned: [item.stream for item in planned.streams],
+        execute=execute,
+        error_fields=error_fields,
     )
 
 
-def _run_planned(
+def _run_chunks(
     root: str,
     settings: Settings,
     key: SecretStr,
     run: PipelineRun,
     planned: Plan,
+    state: RunState[_Position],
     *,
     page_length: int,
     now: Callable[[], datetime],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
 ) -> None:
-    """Every chunk of the plan, between the `running` and the final `pipeline_runs` write."""
-    counts = {item.stream: StreamCounts() for item in planned.streams}
+    """Every chunk of the plan, oldest first within each stream."""
     windows = RunWindows(requested=planned.requested, effective=planned.effective)
-    position: tuple[Stream, TimeWindow] | None = None
-    try:
-        record_run(root, settings, run)
-        _log.info("ingest run planned", mode=run.mode.value)
-        with httpx.Client() as http:
-            # One client for the whole run, so the throttle holds per process (D-25).
-            client = EiaClient(http, key, clock=clock, sleep=sleep)
-            for item in planned.streams:
-                for chunk in item.chunks:
-                    position = (item.stream, chunk)
-                    _ingest_chunk(
-                        root,
-                        settings,
-                        client,
-                        run,
-                        windows,
-                        item.stream,
-                        chunk,
-                        counts,
-                        page_length=page_length,
-                        now=now,
-                    )
-                    position = None
-    except SystemExit:
-        raise
-    except BaseException as error:
-        stream, chunk_window = position if position else (None, None)
-        _record_failure(
-            root,
-            settings,
-            replace(run, route_counts=counts),
-            RunError.from_exception(error, stream, chunk_window),
-            now(),
-        )
-        _log.error("ingest run failed", **_position_fields(position), **error_fields(error))
-        raise
-
-    # Outside the `try`: if this write fails the row stays `running` (design.md, known
-    # limitation), and the error propagates.
-    record_run(
-        root,
-        settings,
-        replace(run, status=RunStatus.SUCCEEDED, finished_at=now(), route_counts=counts),
-    )
-    _log.info("ingest run succeeded", mode=run.mode.value)
+    with httpx.Client() as http:
+        # One client for the whole run, so the throttle holds per process (D-25).
+        client = EiaClient(http, key, clock=clock, sleep=sleep)
+        for item in planned.streams:
+            for chunk in item.chunks:
+                state.position = _Position(item.stream, chunk)
+                _ingest_chunk(
+                    root,
+                    settings,
+                    client,
+                    run,
+                    windows,
+                    item.stream,
+                    chunk,
+                    state.counts,
+                    page_length=page_length,
+                    now=now,
+                )
+                state.position = None
 
 
 def _ingest_chunk(
@@ -319,23 +278,3 @@ def _position_fields(position: tuple[Stream, TimeWindow] | None) -> dict[str, ob
         "chunk_start": chunk.start.isoformat(),
         "chunk_end": chunk.end.isoformat(),
     }
-
-
-def _record_failure(
-    root: str, settings: Settings, run: PipelineRun, error: RunError, finished_at: datetime
-) -> None:
-    """Record the run as `failed`. A failure to do so is logged and never replaces `error`.
-
-    `BaseException` too: a second Ctrl+C or a panic while recording must not take the place of
-    the error that stopped the run.
-    """
-    try:
-        record_run(
-            root,
-            settings,
-            replace(run, status=RunStatus.FAILED, finished_at=finished_at, error=error),
-        )
-    except SystemExit:
-        raise
-    except BaseException as record_error:
-        _log.error("could not record the failed run", error_type=type(record_error).__name__)
