@@ -13,7 +13,7 @@ count every row as revised (design.md, trade-off "`value_hash` predicate").
 import hashlib
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 _SEPARATORS: Final = (",", ":")
@@ -29,14 +29,16 @@ def canonical_value_json(value: float | None, units: str | None) -> str:
     `value` is a float (so `25278` is written `25278.0`) or `null`; `-0.0` is written `0.0`.
     Raises `ValueError` for a non-finite value, which silver never holds.
     """
-    number: float | None = None
-    if value is not None:
-        number = float(value)
-        if not math.isfinite(number):
-            raise ValueError("value must be finite")
-        if number == 0.0:
-            number = 0.0
+    number = None if value is None else _number(value)
     return json.dumps([number, units], separators=_SEPARATORS, ensure_ascii=True, allow_nan=False)
+
+
+def _number(value: float) -> float:
+    """`value` as a finite float, with `-0.0` as `0.0`."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("value must be finite")
+    return 0.0 if number == 0.0 else number
 
 
 def value_hash(value: float | None, units: str | None) -> str:
@@ -46,6 +48,22 @@ def value_hash(value: float | None, units: str | None) -> str:
     number. Columns that follow from the key (EIA `is_forecast`) are left out.
     """
     return _digest(canonical_value_json(value, units))
+
+
+def row_value_hash(values: Sequence[float], units: Sequence[str]) -> str:
+    """`value_hash` of a row with several values (specs/004, D-11): a revision of any of them.
+
+    SHA-256 hex of the compact JSON `[[value, ...], [unit, ...]]`, in the order given, with the
+    numbers written as in `canonical_value_json`. Changing the order changes every hash.
+    """
+    if len(values) != len(units):
+        raise ValueError("values and units must have the same length")
+    numbers = [_number(value) for value in values]
+    return _digest(
+        json.dumps(
+            [numbers, list(units)], separators=_SEPARATORS, ensure_ascii=True, allow_nan=False
+        )
+    )
 
 
 def canonical_record_json(record: Mapping[str, object]) -> str:

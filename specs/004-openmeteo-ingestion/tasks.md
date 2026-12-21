@@ -14,17 +14,17 @@
 > **Evidence** is what is shown when the task is reported done.
 
 ### PR1
-- [x] T1a [pending commit] (~250, mostly moved): `regular_window`, `backfill_window`, `coverage_chunk` into `coverage.py`; both planners call them. — D-15, FR-16. Evidence: suites green; `tests/` diff is import lines.
-- [x] T1b [pending commit] (~120): `bronze.py` with the shared schema. — D-15. Evidence: suites green; schema equality unchanged.
-- [x] T1c [pending commit] (~120): optional key in `SourceClient`; new tests for spacing, retries and no key parameter. — D-12, AC-21. Evidence: new tests; `test_transport.py` existing cases unchanged.
-- [x] T1d [pending commit] (~500, mostly moved; over the guideline: the skeleton is reviewed as one): `run.py`; both `ingest.py` use it. — D-15, FR-16, AC-23. Evidence: unit and integration suites green, `ruff`, `mypy --strict`, reviewed test diff.
+- [x] T1a [2300e05] (~250, mostly moved): `regular_window`, `backfill_window`, `coverage_chunk` into `coverage.py`; both planners call them. — D-15, FR-16. Evidence: suites green; `tests/` diff is import lines.
+- [x] T1b [2300e05] (~120): `bronze.py` with the shared schema. — D-15. Evidence: suites green; schema equality unchanged.
+- [x] T1c [2300e05] (~120): optional key in `SourceClient`; new tests for spacing, retries and no key parameter. — D-12, AC-21. Evidence: new tests; `test_transport.py` existing cases unchanged.
+- [x] T1d [2300e05] (~500, mostly moved; over the guideline: the skeleton is reviewed as one): `run.py`; both `ingest.py` use it. — D-15, FR-16, AC-23. Evidence: unit and integration suites green, `ruff`, `mypy --strict`, reviewed test diff.
 
 ### PR2
-- [ ] T2 (~400): `openmeteo/config.py`, `requests.py`, `planner.py`, pure. — FR-2 to FR-5, D-3, AC-3 to AC-6. Evidence: planner and request tests.
-- [ ] T3 (~200): `openmeteo/client.py` over the keyless core. — NFR-1 to NFR-3, AC-21, AC-22 (partial). Evidence: `respx` tests.
-- [ ] T4 (~300, fixtures excluded): `tests/tools/record_openmeteo_fixtures.py`; fixture rules in `.gitattributes` and `.pre-commit-config.yaml`. — D-14. Evidence: recorder tests with `respx`.
-- [ ] RECORDER RUN (Claude Code, network for this step only): commit-ready fixtures; answers to OQ-1 to OQ-6 in `docs/sources.md`; apply D-17 and the `end_hour` evidence; `design.md` and `requirements.md` updated (with approval for the latter). — AC-24 (manual). Evidence: the findings table; file sizes under the large-file hook.
-- [ ] T5 (~450): `models.py`, `parser.py`, pure. — FR-8 to FR-10, D-10, AC-9 to AC-12. Evidence: tests on fixtures and hand-written JSON.
+- [x] T2 [pending commit] (~400): `openmeteo/config.py`, `requests.py`, `planner.py`, pure. — FR-2 to FR-5, D-3, AC-3 to AC-6. Evidence: planner and request tests.
+- [x] T3 [pending commit] (~200): `openmeteo/client.py` over the keyless core. — NFR-1 to NFR-3, AC-21, AC-22 (partial). Evidence: `respx` tests.
+- [x] T4 [pending commit] (~300, fixtures excluded): `tests/tools/record_openmeteo_fixtures.py`; fixture rules in `.gitattributes` and `.pre-commit-config.yaml`. — D-14. Evidence: recorder tests with `respx`.
+- [x] RECORDER RUN [pending commit] (Claude Code, network for this step only): commit-ready fixtures; answers to OQ-1 to OQ-6 in `docs/sources.md`; apply D-17 and the `end_hour` evidence; `design.md` and `requirements.md` updated (with approval for the latter). — AC-24 (manual). Evidence: the findings table; file sizes under the large-file hook.
+- [x] T5 [pending commit] (~450): `models.py`, `parser.py`, pure. — FR-8 to FR-10, D-10, AC-9 to AC-12. Evidence: tests on fixtures and hand-written JSON.
 
 ### PR3
 - [ ] T6a (~200): bronze append and quarantine in `writers.py`. — FR-7, AC-8. Evidence: byte round-trip test.

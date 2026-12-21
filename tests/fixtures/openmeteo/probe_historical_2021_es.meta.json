@@ -1,0 +1,39 @@
+{
+  "case": "probe_historical_2021_es",
+  "expect": "probe",
+  "zone": "ES",
+  "url": "https://historical-forecast-api.open-meteo.com/v1/forecast",
+  "params": [
+    [
+      "latitude",
+      "39.86"
+    ],
+    [
+      "longitude",
+      "-4.03"
+    ],
+    [
+      "hourly",
+      "temperature_2m,wind_speed_10m,wind_speed_100m,shortwave_radiation,cloud_cover"
+    ],
+    [
+      "wind_speed_unit",
+      "ms"
+    ],
+    [
+      "timezone",
+      "GMT"
+    ],
+    [
+      "start_hour",
+      "2021-01-01T00:00"
+    ],
+    [
+      "end_hour",
+      "2021-01-01T23:00"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "application/json; charset=utf-8",
+  "recorded_at": "2026-12-21T12:40:54.657819+00:00"
+}

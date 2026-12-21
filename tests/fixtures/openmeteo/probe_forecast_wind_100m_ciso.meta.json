@@ -1,0 +1,39 @@
+{
+  "case": "probe_forecast_wind_100m_ciso",
+  "expect": "probe",
+  "zone": "CISO",
+  "url": "https://api.open-meteo.com/v1/forecast",
+  "params": [
+    [
+      "latitude",
+      "35.37"
+    ],
+    [
+      "longitude",
+      "-119.02"
+    ],
+    [
+      "hourly",
+      "wind_speed_100m"
+    ],
+    [
+      "wind_speed_unit",
+      "ms"
+    ],
+    [
+      "timezone",
+      "GMT"
+    ],
+    [
+      "start_hour",
+      "2026-12-18T12:00"
+    ],
+    [
+      "end_hour",
+      "2026-12-23T12:00"
+    ]
+  ],
+  "http_status": 200,
+  "content_type": "application/json; charset=utf-8",
+  "recorded_at": "2026-12-21T12:40:54.657819+00:00"
+}

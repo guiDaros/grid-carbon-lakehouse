@@ -1,0 +1,39 @@
+{
+  "case": "bad_request_unknown_variable",
+  "expect": "bad_request",
+  "zone": "CISO",
+  "url": "https://api.open-meteo.com/v1/forecast",
+  "params": [
+    [
+      "latitude",
+      "35.37"
+    ],
+    [
+      "longitude",
+      "-119.02"
+    ],
+    [
+      "hourly",
+      "not_a_variable"
+    ],
+    [
+      "wind_speed_unit",
+      "ms"
+    ],
+    [
+      "timezone",
+      "GMT"
+    ],
+    [
+      "start_hour",
+      "2026-12-21T12:00"
+    ],
+    [
+      "end_hour",
+      "2026-12-21T15:00"
+    ]
+  ],
+  "http_status": 400,
+  "content_type": "application/json; charset=utf-8",
+  "recorded_at": "2026-12-21T12:40:54.657819+00:00"
+}

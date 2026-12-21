@@ -264,3 +264,47 @@ uv run gridcarbon ingest entsoe
 | Auth | None for non-commercial use; `apikey` is "Only required to commercial use to access reserved API resources for customers" 📄 ([docs](https://open-meteo.com/en/docs), `apikey`) |
 | Endpoints | Forecast `/v1/forecast` and historical archive `/v1/archive` (from 1940) 📄 ([forecast docs](https://open-meteo.com/en/docs), [historical docs](https://open-meteo.com/en/docs/historical-weather-api)) |
 | Rate limits / license | Free API is non-commercial only: less than 600 calls per minute, 5,000 per hour and 10,000 per day; data under CC BY 4.0 (attribution required) 📄 ([terms](https://open-meteo.com/en/terms), "Non-Commercial Use"; [licence](https://open-meteo.com/en/licence)) |
+
+### Open-Meteo recorder run (spec 004, T4)
+
+👁 2026-12-21, about 12:40Z: `tests/tools/record_openmeteo_fixtures.py` on Linux, one attempt per
+request, 1 request per second, 30 responses (26 HTTP 200, 4 HTTP 400), 60 files, about 94 KB, in
+`tests/fixtures/openmeteo/`. A first run of 25 cases, a minute earlier, showed that the host accepts
+dates from 2016; its files were replaced by this run, which adds the 2016 probes. All fixtures named
+below are in that folder. **These observations hold for these points, windows and this day only.**
+
+**Attribution.** The fixtures are [Open-Meteo](https://open-meteo.com/) data, licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The response bodies are committed as
+received (no changes); the `.meta.json` files are ours.
+
+| Question | Answer | Fixture |
+|---|---|---|
+| OQ-1: does the Forecast API serve `wind_speed_100m`? | Yes, with no `null` in the window, for all five points. The D-17 fallback does not apply | `probe_forecast_wind_100m_ciso.json`, `forecast_*.json` |
+| OQ-3: is `end_hour` inclusive? | Yes, on both hosts. `start_hour=2026-12-18T12:00`, `end_hour=2026-12-23T12:00` returned 121 times, both ends included; historical `12-18T00:00` to `12-21T00:00` returned 73 | `forecast_ciso.json`, `historical_ciso.json` (parameters in `.meta.json`) |
+| OQ-6: unit strings | `time` `iso8601`; `temperature_2m` `°C`; `wind_speed_10m` and `wind_speed_100m` `m/s`; `shortwave_radiation` `W/m²`; `cloud_cover` `%` | `forecast_fr.json`, `historical_fr.json` |
+| OQ-5: how is missing data answered? | A date inside the allowed range without data: HTTP 200, full-length arrays of `null`. One variable without data: only that array is `null`. No shorter array was seen | `probe_historical_2016_*.json`, `probe_historical_2021_ciso.json` |
+| OQ-5: error format | HTTP 400, JSON `{"reason": <text>, "error": true}`. A date outside `2016-01-01` to `2027-01-05` (today + 15) and an unknown variable were both answered this way. `reason` quotes the request value | `probe_historical_2015_ciso.json`, `probe_historical_far_future_ciso.json`, `bad_request_unknown_variable.json` |
+| OQ-5: latest past hour on the historical host | Not a limit: it returned values up to 48 h **after** the run time, equal to the Forecast host's | `probe_historical_around_now_ciso.json` |
+| OQ-4: do the two hosts agree? | Yes: identical values for all five variables and points over the 61 common hours `2026-12-18T12:00` to `12-21T00:00`, and for CISO over 73 hours around the run time. Same grid cell per point | `forecast_*.json`, `historical_*.json`, `probe_historical_around_now_ciso.json` |
+| OQ-4: do past hours change between runs? | ❓ Not answered: both recorder runs fell within one minute. Left for the real run (T9) | — |
+| OQ-2: earliest date per point | See below. Not pinned to a day | `probe_historical_2015_*`, `_2016_*`, `_2021_*`, `_2022_*` |
+
+**Earliest date (OQ-2).** The host accepts `start_hour` from 2016-01-01, but accepting a date does
+not mean it has data. First hour of each probed day (24 hours requested):
+
+| Zone | 2016-01-01 | 2021-01-01 | 2022-01-01 | All five variables first seen |
+|---|---|---|---|---|
+| CISO, ERCO | all `null` | `wind_speed_100m` all `null`, the other four complete | complete | after 2021-01-01, by 2022-01-01 |
+| DE-LU, FR, ES | all `null` | complete | complete | after 2016-01-01, by 2021-01-01 |
+
+Because of D-10, a CISO or ERCO hour without `wind_speed_100m` is skipped as a whole, so a backfill
+that reaches such a period stores none of the five variables there, and a chunk made only of such
+hours does not advance the watermark.
+
+**Grid cells** (response `latitude`, `longitude`; `forecast_*.json`): CISO 35.376144, -119.011955;
+ERCO 31.552895, -97.160286; DE-LU 51.30277, 9.495244; FR 47.889793, 1.8949245; ES 39.893097,
+-3.988518.
+
+**Observed values** across all fixtures: temperature -2.8 to 23.8, wind 0.1 to 9.48 (10 m) and
+18.54 (100 m), radiation 0 to 619, cloud cover 0 to 100 (integers). All inside the validation
+ranges. These are a few December days and first of January probes, not climate extremes.
