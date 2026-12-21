@@ -63,9 +63,13 @@ Ingest hourly weather for the five zones of specs 002 and 003 into bronze and si
 | D-20 | Wind height | The Forecast API serves `wind_speed_100m`, so D-17 does not apply and both hosts are asked for 100 m. | Recorder, 2026-12-21 (OQ-1) |
 | D-21 | Names and units | The dataset is `weather_hourly` (D-7). Silver keeps one unit column per variable (D-11); the expected strings are `°C`, `m/s`, `m/s`, `W/m²`, `%`, and any other fails the chunk (FR-9). | Decision, 2026-12-21; recorder (OQ-6) |
 | D-22 | Missing data and errors | No data inside the allowed range comes as HTTP 200 with `null`s, handled by D-10. A wrong request comes as HTTP 400 `{"error": true, "reason": ...}`, a chunk failure without retry (NFR-2) whose `reason` is never logged (NFR-3). | Recorder, 2026-12-21 (OQ-5) |
-| D-23 | Earliest date | No earliest date is enforced. The host accepts dates from 2016-01-01; all five variables were seen on 2021-01-01 for DE-LU, FR and ES and on 2022-01-01 for CISO and ERCO (no `wind_speed_100m` on 2021-01-01). Hours without data are skipped (D-10). The exact first day is not known. | Recorder, 2026-12-21 (OQ-2) |
+| D-23 | Earliest date | A backfill `--start` before 2022-01-01T00:00Z is rejected before any request with a clear error (amended 2026-12-21; was: no earliest date enforced): the recorder saw all five variables for every zone from that date. The check is on `--start`, not on the 72-hour padding before it, whose hours may be skipped (D-10). The host accepts dates from 2016-01-01; all five variables were seen on 2021-01-01 for DE-LU, FR and ES and on 2022-01-01 for CISO and ERCO (no `wind_speed_100m` on 2021-01-01). The exact first day is not known. | Recorder, 2026-12-21 (OQ-2); decision, 2026-12-21 |
 | D-24 | Host agreement | The two hosts returned identical values for overlapping hours, so a backfill over regular-run hours is expected to change little. Whether past hours change between model runs is left to the real run (OQ-4). | Recorder, 2026-12-21 (OQ-4) |
 | D-25 | Validation ranges | Inclusive: temperature −90 to 60; both wind speeds 0 to 150; radiation 0 to 1500; cloud cover 0 to 100. | Decision, 2026-12-21; sanity limits, all recorded values inside |
+| D-26 | Model | Keep `best_match`; no model is pinned. Revisit if values jump. | Decision, 2026-12-21 (OQ-7) |
+| D-27 | Call weighting | Not material: 5 requests per regular run, about 120 a day, far below 10,000 a day. A request with many variables or a long range may count as more than one call. | Decision, 2026-12-21 (OQ-8) |
+| D-28 | Past hours change | Past hours on the Forecast API can change between model runs; the 72-hour re-pull and the hash-conditional `MERGE` pick such changes up. | Real run, 2026-12-21 (OQ-4); `sources.md` |
+| D-29 | Backfill without data | A zone with no data over a backfill's whole window logs a warning and is recorded under `empty_zones` in `ops.pipeline_runs` (as 003 D-35), with the shared helpers of `run.py`. The run succeeds. | Decision, 2026-12-21; D-8 |
 
 **Points (D-1).** The rationales are general geographic reasoning, **not verified against load or capacity data**.
 
@@ -108,32 +112,32 @@ Ingest hourly weather for the five zones of specs 002 and 003 into bronze and si
 
 ## 5. Acceptance criteria
 
-- [ ] AC-1 (FR-1, FR-5): Given recorded responses for the five zones, when a backfill is ingested, then each zone is requested at its coordinates from the Historical Forecast host with the variables, units and timezone of D-2, and its rows reach `weather_hourly`.
-- [ ] AC-2 (FR-2): Given only `--start`, an unaligned bound, or an `--end` one hour after the current hour, when the command runs, then it fails before any request; an `--end` equal to the current hour is accepted.
-- [ ] AC-3 (FR-3): Given a backfill of [00:00, 03:00), when it is planned, then the effective window starts 72 hours earlier and both windows are logged.
-- [ ] AC-4 (FR-4): Given `covered_through` per zone, when a regular run is planned, then `start` follows FR-4; one missing zone fails it and names it.
-- [ ] AC-5 (FR-4): Given a gap of more than 7 days, when a regular run is planned, then it fails before any request; exactly 7 days is accepted.
-- [ ] AC-6 (FR-5, D-3): Given a regular run, then there are exactly five requests, to the Forecast host, whose `start_hour` and `end_hour` give the source times from `start` to `end + 48h` inclusive, and no `past_days` or `forecast_days`.
-- [ ] AC-7 (FR-6): Given a failed request for the second zone, then the first zone's data stays, nothing of the second is written and no later zone is requested.
-- [ ] AC-8 (FR-7): Given a recorded response, when it is ingested, then the bronze payload encoded as UTF-8 equals the response bytes.
-- [ ] AC-9 (FR-8, D-9): Given known values at times `T` and `T + 1h`, then the row `T` holds the instant values of `T` and the radiation of `T + 1h`, and the last time of the response produces no row.
-- [ ] AC-10 (FR-9): Given each violation of FR-9, then bronze holds the response, the chunk fails and quarantine, silver and the watermark are unchanged.
-- [ ] AC-11 (FR-10, D-10): Given an hour with a `null` among valid hours, then it is not stored or quarantined, a stored row for that hour keeps its values, and `route_counts` holds the skipped count of that (zone, chunk).
-- [ ] AC-12 (FR-10): Given an out-of-range or non-numeric value, then that hour goes to quarantine and the others reach silver.
-- [ ] AC-13 (FR-11): Given more than 5% of a chunk's hours quarantined, then bronze and quarantine are written, silver and the watermark are not, and the run fails naming the dataset, zone and share; exactly 5% succeeds.
-- [ ] AC-14 (FR-12, NFR-7): Given the same window and responses ingested twice, then silver is identical and no commit is added to silver, quarantine or watermarks.
-- [ ] AC-15 (FR-12): Given a changed value of one variable, when the window is ingested again, then the key has one row with the new value, `first_seen_at` unchanged, `revision_count` 1 higher.
-- [ ] AC-16 (FR-13): Given a regular run with future hours, then they reach silver and `covered_through` is `end` minus 1 hour; EIA and ENTSO-E watermark rows are unchanged.
-- [ ] AC-17 (FR-13): Given an older chunk, a disjoint backfill or a concurrent `MERGE`, then the watermark never moves backwards, and a disjoint chunk logs both values.
-- [ ] AC-18 (FR-14, D-8): Given a regular run in which two zones have no complete hour before `end`, also when they have future hours, then the other zones are committed, the run fails naming both, and their watermarks are unchanged.
-- [ ] AC-19 (FR-14, D-8): Given a backfill in which a zone has no data, then the run succeeds, warns and records the zone under `empty_zones`.
-- [ ] AC-20 (FR-15): Given a successful and a failed run, then each has one `ops.pipeline_runs` row with its status.
-- [ ] AC-21 (NFR-1, NFR-2): Given a client without a key, then requests are spaced by at least 1 second and retried as NFR-2 says, and no key parameter is sent.
-- [ ] AC-22 (NFR-3): Given a failure whose response or transport error quotes the URL or a `reason`, then neither appears in logs, errors or `ops.pipeline_runs`.
-- [ ] AC-23 (FR-16, D-15): Given the refactor, then all spec 002 and 003 unit and integration tests pass with no change other than import lines and the exceptions listed in `design.md`.
+- [x] AC-1 (FR-1, FR-5): Given recorded responses for the five zones, when a backfill is ingested, then each zone is requested at its coordinates from the Historical Forecast host with the variables, units and timezone of D-2, and its rows reach `weather_hourly`.
+- [x] AC-2 (FR-2): Given only `--start`, an unaligned bound, or an `--end` one hour after the current hour, when the command runs, then it fails before any request; an `--end` equal to the current hour is accepted.
+- [x] AC-3 (FR-3): Given a backfill of [00:00, 03:00), when it is planned, then the effective window starts 72 hours earlier and both windows are logged.
+- [x] AC-4 (FR-4): Given `covered_through` per zone, when a regular run is planned, then `start` follows FR-4; one missing zone fails it and names it.
+- [x] AC-5 (FR-4): Given a gap of more than 7 days, when a regular run is planned, then it fails before any request; exactly 7 days is accepted.
+- [x] AC-6 (FR-5, D-3): Given a regular run, then there are exactly five requests, to the Forecast host, whose `start_hour` and `end_hour` give the source times from `start` to `end + 48h` inclusive, and no `past_days` or `forecast_days`.
+- [x] AC-7 (FR-6): Given a failed request for the second zone, then the first zone's data stays, nothing of the second is written and no later zone is requested.
+- [x] AC-8 (FR-7): Given a recorded response, when it is ingested, then the bronze payload encoded as UTF-8 equals the response bytes.
+- [x] AC-9 (FR-8, D-9): Given known values at times `T` and `T + 1h`, then the row `T` holds the instant values of `T` and the radiation of `T + 1h`, and the last time of the response produces no row.
+- [x] AC-10 (FR-9): Given each violation of FR-9, then bronze holds the response, the chunk fails and quarantine, silver and the watermark are unchanged.
+- [x] AC-11 (FR-10, D-10): Given an hour with a `null` among valid hours, then it is not stored or quarantined, a stored row for that hour keeps its values, and `route_counts` holds the skipped count of that (zone, chunk).
+- [x] AC-12 (FR-10): Given an out-of-range or non-numeric value, then that hour goes to quarantine and the others reach silver.
+- [x] AC-13 (FR-11): Given more than 5% of a chunk's hours quarantined, then bronze and quarantine are written, silver and the watermark are not, and the run fails naming the dataset, zone and share; exactly 5% succeeds.
+- [x] AC-14 (FR-12, NFR-7): Given the same window and responses ingested twice, then silver is identical and no commit is added to silver, quarantine or watermarks.
+- [x] AC-15 (FR-12): Given a changed value of one variable, when the window is ingested again, then the key has one row with the new value, `first_seen_at` unchanged, `revision_count` 1 higher.
+- [x] AC-16 (FR-13): Given a regular run with future hours, then they reach silver and `covered_through` is `end` minus 1 hour; EIA and ENTSO-E watermark rows are unchanged.
+- [x] AC-17 (FR-13): Given an older chunk, a disjoint backfill or a concurrent `MERGE`, then the watermark never moves backwards, and a disjoint chunk logs both values.
+- [x] AC-18 (FR-14, D-8): Given a regular run in which two zones have no complete hour before `end`, also when they have future hours, then the other zones are committed, the run fails naming both, and their watermarks are unchanged.
+- [x] AC-19 (FR-14, D-8): Given a backfill in which a zone has no data, then the run succeeds, warns and records the zone under `empty_zones`.
+- [x] AC-20 (FR-15): Given a successful and a failed run, then each has one `ops.pipeline_runs` row with its status.
+- [x] AC-21 (NFR-1, NFR-2): Given a client without a key, then requests are spaced by at least 1 second and retried as NFR-2 says, and no key parameter is sent.
+- [x] AC-22 (NFR-3): Given a failure whose response or transport error quotes the URL or a `reason`, then neither appears in logs, errors or `ops.pipeline_runs`.
+- [x] AC-23 (FR-16, D-15): Given the refactor, then all spec 002 and 003 unit and integration tests pass with no change other than import lines and the exceptions listed in `design.md`.
 - [ ] AC-24 (D-14): Given the recorder fixtures, then the answers to OQ-1 to OQ-6 are recorded in `docs/sources.md` before the parser task starts (manual check).
-- [ ] AC-25 (D-14): Given a real backfill, a regular run and a rerun, then rows, rerun counts, revisions, watermarks and requests are recorded in `docs/sources.md` before PR3 is merged (manual check).
-- [ ] AC-26 (FR-14, D-10): Given a (zone, chunk) in which every hour has a `null`, then its watermark does not advance, and in a regular run the zone is named by the end-of-run no-data check.
+- [x] AC-25 (D-14): Given a real backfill, a regular run and a rerun, then rows, rerun counts, revisions, watermarks and requests are recorded in `docs/sources.md` before PR3 is merged (manual check).
+- [x] AC-26 (FR-14, D-10): Given a (zone, chunk) in which every hour has a `null`, then its watermark does not advance, and in a regular run the zone is named by the end-of-run no-data check.
 
 ## 6. Open questions
 
@@ -142,11 +146,11 @@ Each is answered by the recorder (R), the real run (S) or a human decision (D).
 - **OQ-1 (R):** Decided -> D-17 (fallback rule), D-20 (not applied). Does the Forecast API return `wind_speed_100m`? Its documentation lists 10, 80, 120 and 180 m; only the Historical Forecast page lists 100 m. If it does not, or returns only `null`, D-17 applies.
 - **OQ-2 (R):** Decided -> D-23. What is the earliest date with all five variables for each point? Documentation says "around 2022" on one line and "2021 or 2022" on another. What does a date before it return (400, or `null`s)?
 - **OQ-3 (R):** Decided -> D-3 (`start_hour` / `end_hour` for both modes), D-19. Asked of the recorder: both hosts accept them, and whether `end_hour` is inclusive.
-- **OQ-4 (R, S):** Host agreement decided -> D-24; change between runs still open (S). Do past hours change between runs on the Forecast API, and do the two hosts return the same values for the same past hours? The documentation says forecast data is stitched run by run and does not answer either.
+- **OQ-4 (R, S):** Decided -> D-24 (host agreement), D-28 (past hours change between runs). Do past hours change between runs on the Forecast API, and do the two hosts return the same values for the same past hours? The documentation says forecast data is stitched run by run and does not answer either.
 - **OQ-5 (R):** Decided -> D-22. How are missing data and errors answered: `null`, a shorter array, or HTTP 400 `{"error": true, "reason": ...}` (documented for wrong parameters)? How recent is the last past hour on the historical host?
 - **OQ-6 (R):** Decided -> D-21. What are the exact unit strings in `hourly_units`?
-- **OQ-7 (D):** Keep `best_match`, or pin a model per zone? Proposed: keep it and record the limitation.
-- **OQ-8 (D):** Does one request count as one call against the limits, or is it weighted by variables and time range? Not stated in the pages read. No effect at this volume.
+- **OQ-7 (D):** Decided -> D-26. Keep `best_match`, or pin a model per zone?
+- **OQ-8 (D):** Decided -> D-27. Does one request count as one call against the limits, or is it weighted by variables and time range? Not stated in the pages read. No effect at this volume.
 - **OQ-9 (D):** Decided -> D-18. The terms list "commercial products or promotional activities" as commercial use. Is a public portfolio project non-commercial?
 
 **Blocks implementation:** nothing. The recorder answered what the parser needed (D-19 to D-23).

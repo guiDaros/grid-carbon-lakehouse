@@ -71,6 +71,9 @@ uv run gridcarbon ingest eia --start 2026-01-01T00:00Z --end 2026-01-02T00:00Z
 uv run gridcarbon ingest entsoe  # regular run (needs ENTSOE_API_TOKEN, GRIDCARBON_STORAGE_URI); exit 1 on failure, also if a (dataset, zone) has no data
 # backfill: both flags or neither; UTC, exact hours, [start, end); a pair with no data warns and is recorded, the run succeeds
 uv run gridcarbon ingest entsoe --start 2026-12-01T00:00Z --end 2026-12-02T00:00Z
+uv run gridcarbon ingest openmeteo  # regular run (no key; needs GRIDCARBON_STORAGE_URI); exit 1 on failure, also if a zone has no data
+# backfill: both flags or neither; UTC, exact hours, [start, end); --start not before 2022-01-01; a zone with no data warns, the run succeeds
+uv run gridcarbon ingest openmeteo --start 2026-12-01T00:00Z --end 2026-12-02T00:00Z
 uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```
 

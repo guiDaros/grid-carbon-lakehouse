@@ -130,6 +130,9 @@ class StreamCounts:
     `empty_zones` (specs/003, D-35) names the respondents that had no data over the whole window
     of a backfill; config values only. It is written to `route_counts` only when not empty, so
     the rows of a source that never sets it are unchanged.
+
+    `skipped_hours` (specs/004, D-10) is zone -> chunk start -> hours skipped for a `null`; present
+    only for a zone and chunk with at least one, and left out of the JSON like `empty_zones`.
     """
 
     chunks: int = 0
@@ -139,6 +142,7 @@ class StreamCounts:
     updated: int = 0
     quarantined: int = 0
     empty_zones: tuple[str, ...] = ()
+    skipped_hours: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -359,6 +363,8 @@ def _counts_json(counts: StreamCounts) -> dict[str, object]:
     fields: dict[str, object] = asdict(counts)
     if not counts.empty_zones:
         del fields["empty_zones"]
+    if not counts.skipped_hours:
+        del fields["skipped_hours"]
     return fields
 
 

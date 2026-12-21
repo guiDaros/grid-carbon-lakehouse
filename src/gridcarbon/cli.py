@@ -19,6 +19,8 @@ from gridcarbon.sources import credentials
 from gridcarbon.sources.eia.ingest import error_fields, run_ingest
 from gridcarbon.sources.entsoe.ingest import error_fields as entsoe_error_fields
 from gridcarbon.sources.entsoe.ingest import run_ingest as run_entsoe_ingest
+from gridcarbon.sources.openmeteo.ingest import error_fields as openmeteo_error_fields
+from gridcarbon.sources.openmeteo.ingest import run_ingest as run_openmeteo_ingest
 from gridcarbon.windows import TimeWindow, WindowError, parse_window
 
 app = typer.Typer(
@@ -196,4 +198,27 @@ def ingest_entsoe(ctx: typer.Context, start: StartOption = None, end: EndOption 
             requested=requested,
         ),
         entsoe_error_fields,
+    )
+
+
+@ingest_app.command("openmeteo")
+def ingest_openmeteo(ctx: typer.Context, start: StartOption = None, end: EndOption = None) -> None:
+    """Ingest hourly Open-Meteo weather (no API key): regular run, or --start and --end.
+
+    A regular run fails if a zone has no data over its whole window; a backfill warns.
+    A backfill --start before 2022-01-01 is rejected.
+    Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
+    """
+    state = _state(ctx)
+    _run_ingest_command(
+        "openmeteo",
+        start,
+        end,
+        lambda requested: run_openmeteo_ingest(
+            state.settings.require_storage_uri(),
+            state.settings,
+            run_id=state.run_id,
+            requested=requested,
+        ),
+        openmeteo_error_fields,
     )

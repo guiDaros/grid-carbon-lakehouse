@@ -47,6 +47,13 @@ The first version of this ADR (2026-11-16) fixed the broad shape: append-only br
 
 **10. Gold** is recomputed for affected windows only. This remains the intent for the gold spec; no gold exists yet.
 
+**11. Weather (Open-Meteo, specs/004)** follows decisions 1 and 3 to 8, with these differences:
+- Values are model output. A forecast hour is stored in silver and later overwritten by the value of the same hour once past; past hours can change between model runs too (004 D-28). `revision_count` counts both.
+- A regular run reads the Forecast API to `end` plus 48 hours, a backfill the Historical Forecast API; over the same hours the last write wins (004 D-3, D-24). The watermark never passes `end` minus 1 hour.
+- `period_start_utc` is the hour a row describes: instant variables of time `T`, and the preceding-hour mean radiation of `T` plus 1 hour (004 D-9).
+- An hour with any `null` is skipped and counted, never stored or quarantined, so it cannot overwrite a value (004 D-10).
+- A backfill may not start before 2022-01-01 (004 D-23).
+
 ## Alternatives considered
 | Option | Why not |
 |---|---|
