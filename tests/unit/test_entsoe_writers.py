@@ -26,6 +26,7 @@ from entsoe_parser_support import (
     recorded,
 )
 
+from gridcarbon.bronze import BRONZE_SCHEMA
 from gridcarbon.config import Settings, load_settings
 from gridcarbon.delta_io import SourceSchemaError, merge
 from gridcarbon.hashing import value_hash
@@ -33,7 +34,6 @@ from gridcarbon.quarantine import merge_quarantine
 from gridcarbon.sources.entsoe.config import DATASETS
 from gridcarbon.sources.entsoe.parser import SilverRow, parse_chunk
 from gridcarbon.sources.entsoe.writers import (
-    BRONZE_SCHEMA,
     append_bronze,
     bronze_table,
     bronze_uri,

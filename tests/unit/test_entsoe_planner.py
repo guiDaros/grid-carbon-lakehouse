@@ -15,6 +15,7 @@ from gridcarbon.coverage import (
     Mode,
     PlanError,
     advance,
+    coverage_chunk,
 )
 from gridcarbon.sources.entsoe.config import (
     ACTUAL_LOAD,
@@ -27,7 +28,7 @@ from gridcarbon.sources.entsoe.config import (
     REPROCESSING_WINDOW,
     ZONES,
 )
-from gridcarbon.sources.entsoe.planner import Plan, chunk, coverage_chunk, plan
+from gridcarbon.sources.entsoe.planner import Plan, chunk, plan
 from gridcarbon.windows import TimeWindow
 
 HOUR_NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)

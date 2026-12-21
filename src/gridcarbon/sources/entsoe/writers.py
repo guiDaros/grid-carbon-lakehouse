@@ -33,6 +33,7 @@ from deltalake import Field as DeltaField
 from deltalake.schema import PrimitiveType
 
 from gridcarbon.arrow import aware_utc, longs, string_field, strings, table_from, timestamps
+from gridcarbon.bronze import BRONZE_PARTITION_BY, BRONZE_SCHEMA, HTTP_OK
 from gridcarbon.config import Settings
 from gridcarbon.delta_io import MergeCounts, Update, any_distinct, append, create_if_missing, merge
 from gridcarbon.quarantine import QUARANTINE_SCHEMA
@@ -48,9 +49,6 @@ from gridcarbon.sources.entsoe.parser import SilverRow
 from gridcarbon.sources.entsoe.requests import request_params
 from gridcarbon.storage import Layer, Source, table_uri
 from gridcarbon.windows import TimeWindow
-
-HTTP_OK: Final = 200
-BRONZE_PARTITION_BY: Final[tuple[str, ...]] = ("ingestion_date",)
 
 PERIOD_COLUMN: Final = "period_start_utc"
 
@@ -71,26 +69,6 @@ _TEXT_COLUMNS: Final[Mapping[str, Callable[[SilverRow], str]]] = {
 }
 
 _EPOCH_DATE: Final = date(1970, 1, 1)
-
-# The columns of spec 002's bronze, in the same order (design.md "Data contracts").
-BRONZE_SCHEMA: Final = Schema(
-    [
-        string_field("source"),
-        string_field("run_id"),
-        string_field("route"),
-        string_field("params"),
-        DeltaField("page_offset", PrimitiveType("long"), nullable=False),
-        DeltaField("http_status", PrimitiveType("integer"), nullable=False),
-        string_field("payload"),
-        string_field("payload_hash"),
-        DeltaField("requested_start", PrimitiveType("timestamp"), nullable=True),
-        DeltaField("requested_end", PrimitiveType("timestamp"), nullable=True),
-        DeltaField("effective_start", PrimitiveType("timestamp"), nullable=False),
-        DeltaField("effective_end", PrimitiveType("timestamp"), nullable=False),
-        DeltaField("ingested_at", PrimitiveType("timestamp"), nullable=False),
-        DeltaField("ingestion_date", PrimitiveType("date"), nullable=False),
-    ]
-)
 
 
 def bronze_uri(root: str, dataset: Dataset) -> str:

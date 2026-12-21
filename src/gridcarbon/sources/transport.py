@@ -9,6 +9,9 @@ The key is a query parameter, so every request URL holds it and httpx exceptions
 URL. It is added to the parameters only inside the send call; URLs are never logged; errors are
 built from fixed text, the label, the status code and exception class names, and are raised
 outside any `except` block, so no httpx exception is attached to them.
+
+A source without a key (specs/004, D-12) passes `None` for the key, its parameter name and the
+echo error: nothing is added to the parameters and there is no echo check. URLs stay unlogged.
 """
 
 import time
@@ -85,24 +88,28 @@ class SourceClient:
     The throttle belongs to the instance and is not thread-safe: use one per process.
     `key_param` names the query parameter that carries the key; `error` and `echo_error` are
     the source's exception classes; `logger_name` and `retry_event` name the retry log line.
+    `key`, `key_param` and `echo_error` are given together, or are all `None`.
     """
 
     def __init__(
         self,
         http: httpx.Client,
-        key: SecretStr,
+        key: SecretStr | None,
         *,
-        key_param: str,
+        key_param: str | None,
         min_interval: float,
         error: ErrorFactory,
-        echo_error: ErrorFactory,
+        echo_error: ErrorFactory | None,
         logger_name: str,
         retry_event: str,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        if (key is None) != (key_param is None) or (key is None) != (echo_error is None):
+            raise ValueError("key, key_param and echo_error are given together, or not at all")
         # Raises on a key too short to be searched for, before any request is sent.
-        contains_secret(b"", key)
+        if key is not None:
+            contains_secret(b"", key)
         self._http = http
         self._key = key
         self._key_param = key_param
@@ -118,8 +125,8 @@ class SourceClient:
     def fetch(self, label: str, url: str, params: Params) -> bytes:
         """The body of one HTTP 200 response. `params` must not hold the key.
 
-        Raises the `echo_error` class if any response holds the key, whatever its status, and
-        the `error` class for a failure that is not retryable or that persists for
+        With a key, raises the `echo_error` class if any response holds it, whatever its status.
+        Raises the `error` class for a failure that is not retryable or that persists for
         `MAX_ATTEMPTS`.
         """
         retrying = Retrying(
@@ -147,7 +154,11 @@ class SourceClient:
         if isinstance(response, _Attempt):
             return response
         # Before anything else, whatever the status (D-12).
-        if contains_secret(response.content, self._key):
+        if (
+            self._key is not None
+            and self._echo_error is not None
+            and contains_secret(response.content, self._key)
+        ):
             raise self._echo_error(
                 f"the response holds the API key (HTTP {response.status_code})",
                 route=label,
@@ -166,9 +177,14 @@ class SourceClient:
     def _send(self, url: str, params: Params) -> httpx.Response | _Attempt:
         """One GET, with the key added here only. A failure to get a response is an outcome."""
         try:
+            auth = (
+                ()
+                if self._key is None or self._key_param is None
+                else ((self._key_param, self._key.get_secret_value()),)
+            )
             return self._http.get(
                 url,
-                params=(*params, (self._key_param, self._key.get_secret_value())),
+                params=(*params, *auth),
                 timeout=REQUEST_TIMEOUT_SECONDS,
                 follow_redirects=False,
             )

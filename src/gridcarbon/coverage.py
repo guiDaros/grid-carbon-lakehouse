@@ -2,10 +2,13 @@
 
 Pure: no I/O, no clock, no storage. Moved unchanged from `gridcarbon.sources.eia.planner` so that
 `ops` and every source share one rule. `D-n` refers to `specs/002-eia-ingestion/requirements.md`.
+The window rules of a regular run and a backfill, and `coverage_chunk`, moved here from the
+source planners (specs/004, D-15).
 
 A window is `[start, end)` in physical UTC hours, each hour named by its start.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -106,6 +109,60 @@ def advance(window: TimeWindow, current: datetime | None) -> CoverageAdvance:
     if candidate > current:
         return CoverageAdvance(AdvanceOutcome.ADVANCED, candidate)
     return CoverageAdvance(AdvanceOutcome.UNCHANGED, current)
+
+
+def regular_window(
+    end: datetime,
+    coverage: Mapping[tuple[str, str], datetime],
+    pairs: Sequence[tuple[str, str]],
+    *,
+    reprocessing: timedelta,
+    max_gap: timedelta,
+) -> TimeWindow:
+    """D-29, D-37, D-38: start from the least-covered pair, re-pulling at least `reprocessing`.
+
+    `pairs` are the source's configured (route, respondent) pairs; `end` is a whole hour.
+    """
+    missing = [pair for pair in pairs if pair not in coverage]
+    if missing:
+        names = ", ".join(f"{route}/{respondent}" for route, respondent in missing)
+        raise MissingCoverageError(
+            f"no coverage watermark for {names}; run a backfill with --start and --end first"
+        )
+    base = min(require_hour("covered_through", coverage[pair]) for pair in pairs)
+    gap = end - (base + HOUR)
+    if gap > max_gap:
+        raise GapTooLargeError(
+            f"coverage ends at {base.isoformat()}, {gap} before {end.isoformat()}, more than "
+            f"{max_gap}; run a backfill with --start {(base + HOUR).isoformat()}"
+        )
+    return TimeWindow(min(base + HOUR, end - reprocessing), end)
+
+
+def backfill_window(
+    requested: TimeWindow, current_hour: datetime, *, reprocessing: timedelta
+) -> TimeWindow:
+    """D-17, D-23, D-39: an aligned window ending no later than the current hour, padded."""
+    require_aligned(requested)
+    if requested.end > current_hour:
+        raise FutureEndError(
+            f"--end {requested.end.isoformat()} is later than the current hour; "
+            f"the latest accepted --end is {current_hour.isoformat()}"
+        )
+    return TimeWindow(requested.start - reprocessing, requested.end)
+
+
+def coverage_chunk(window: TimeWindow, end: datetime) -> TimeWindow | None:
+    """The part of chunk `window` before the run's `end`, for the watermark call; else `None`.
+
+    `covered_through` is then never later than `end - 1h` (specs/003, FR-14, D-16). A chunk
+    starting at or after `end` (a horizon beyond the window) makes no call.
+    """
+    require_aligned(window)
+    require_hour("end", end)
+    if window.start >= end:
+        return None
+    return TimeWindow(window.start, min(window.end, end))
 
 
 def require_aligned(window: TimeWindow) -> None:
