@@ -51,6 +51,7 @@ Licence: ENTSO-E's terms of use for re-use of these three datasets are not confi
 ## Future
 Ideas deliberately left out of scope are listed here.
 - Rebuild silver from bronze.
+- Weather from several weighted points per zone, instead of one representative point (specs/004, D-1).
 - Per-series freshness over silver, to detect series that stop publishing (required in the orchestration spec).
 - Consumption-based carbon intensity, using ENTSO-E cross-border flows (`A11`).
 - Audited coverage override for long upstream outages (until then, [`docs/runbook.md`](docs/runbook.md) says what can and cannot be done today).
