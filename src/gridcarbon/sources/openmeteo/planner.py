@@ -10,6 +10,7 @@ from datetime import datetime
 
 from gridcarbon.coverage import (
     Mode,
+    PlanError,
     backfill_window,
     floor_hour,
     regular_window,
@@ -17,6 +18,7 @@ from gridcarbon.coverage import (
 )
 from gridcarbon.sources.openmeteo.config import (
     CHUNK_SIZE,
+    EARLIEST_START,
     FORECAST_HORIZON,
     MAX_GAP,
     REPROCESSING_WINDOW,
@@ -25,6 +27,10 @@ from gridcarbon.sources.openmeteo.config import (
     Zone,
 )
 from gridcarbon.windows import TimeWindow
+
+
+class TooEarlyStartError(PlanError):
+    """A backfill `--start` is before the earliest date accepted (D-23)."""
 
 
 @dataclass(frozen=True)
@@ -75,6 +81,11 @@ def plan(
         )
     else:
         mode = Mode.BACKFILL
+        if requested.start < EARLIEST_START:
+            raise TooEarlyStartError(
+                f"--start {requested.start.isoformat()} is before {EARLIEST_START.isoformat()}, "
+                "the earliest date with every variable for every zone"
+            )
         effective = backfill_window(requested, current_hour, reprocessing=REPROCESSING_WINDOW)
         chunks = split(effective, CHUNK_SIZE)
     return Plan(mode, requested, effective, tuple(ZonePlan(zone, chunks) for zone in ZONES))

@@ -286,7 +286,7 @@ received (no changes); the `.meta.json` files are ours.
 | OQ-5: error format | HTTP 400, JSON `{"reason": <text>, "error": true}`. A date outside `2016-01-01` to `2027-01-05` (today + 15) and an unknown variable were both answered this way. `reason` quotes the request value | `probe_historical_2015_ciso.json`, `probe_historical_far_future_ciso.json`, `bad_request_unknown_variable.json` |
 | OQ-5: latest past hour on the historical host | Not a limit: it returned values up to 48 h **after** the run time, equal to the Forecast host's | `probe_historical_around_now_ciso.json` |
 | OQ-4: do the two hosts agree? | Yes: identical values for all five variables and points over the 61 common hours `2026-12-18T12:00` to `12-21T00:00`, and for CISO over 73 hours around the run time. Same grid cell per point | `forecast_*.json`, `historical_*.json`, `probe_historical_around_now_ciso.json` |
-| OQ-4: do past hours change between runs? | ❓ Not answered: both recorder runs fell within one minute. Left for the real run (T9) | — |
+| OQ-4: do past hours change between runs? | Not answered by the recorder (both runs within one minute). Answered by the real run below: yes | — |
 | OQ-2: earliest date per point | See below. Not pinned to a day | `probe_historical_2015_*`, `_2016_*`, `_2021_*`, `_2022_*` |
 
 **Earliest date (OQ-2).** The host accepts `start_hour` from 2016-01-01, but accepting a date does
@@ -308,3 +308,32 @@ ERCO 31.552895, -97.160286; DE-LU 51.30277, 9.495244; FR 47.889793, 1.8949245; E
 **Observed values** across all fixtures: temperature -2.8 to 23.8, wind 0.1 to 9.48 (10 m) and
 18.54 (100 m), radiation 0 to 619, cloud cover 0 to 100 (integers). All inside the validation
 ranges. These are a few December days and first of January probes, not climate extremes.
+
+### Open-Meteo real run (spec 004)
+
+👁 2026-12-21, 13:05Z to 13:07Z, `gridcarbon ingest openmeteo` on Linux, code of spec 004 PR3 (working
+tree on top of `28fe6f0`, not yet committed), local lake in a throwaway folder outside the repo,
+started empty, no `.env`. 4 runs, 5 requests each (20 in all).
+
+| Run | Window | Exit | Duration | Silver inserted / updated |
+|---|---|---|---|---|
+| 1. backfill `2026-12-20T00:00Z` to `12-21T00:00Z` | effective `12-17T00` to `12-21T00` | 0 | 5.7 s | 480 / 0 |
+| 2. regular | `12-18T13` to `12-21T13`, forecast to `12-23T13` | 0 | 5.6 s | 305 / 0 |
+| 3. the same regular run, 1 s after run 2 ended | same | 0 | 5.6 s | 0 / 0 |
+| 4. the same again, about 1 minute later | same | 0 | 5.5 s | 0 / 0 |
+
+- **Rows per zone** (CISO, ERCO, DE-LU, FR and ES alike): 96 after run 1; 157 after runs 2 to 4
+  (`12-17T00` to `12-23T12`), 785 in all.
+- **Watermarks** (all five zones): `2026-12-20T23:00Z` after run 1; `2026-12-21T12:00Z` (end minus
+  1 h) after runs 2 to 4, although rows reach `12-23T12`.
+- **Skipped hours, quarantine, `empty_zones`:** none. No quarantine table was created.
+- **Commits:** runs 3 and 4 added none to silver (version 10) or watermarks (version 10); bronze
+  and `pipeline_runs` grew. `revision_count` is 0 on every row.
+- **Size:** bronze payloads up to 5.5 kB, about 77 kB for 15 responses. No retry was logged.
+- **Two hosts:** the 480 hours of run 1 (Historical Forecast) were identical after run 2 rewrote
+  the overlap from the Forecast host (0 rows updated).
+- **OQ-4, do past hours change between runs?** Not between runs 2, 3 and 4, which were too close to
+  tell. **Yes over 25 minutes:** compared with the recorder's Forecast responses of about 12:40Z,
+  12 of 355 past hours differed in run 2 (before `12-21T12`): only `wind_speed_100m`, only CISO and
+  ERCO, `12-21T06` to `T11`, by at most 0.59 m/s. 152 of 240 future hours differed, as forecasts do.
+  Which model update caused it is not known, nor how long after an hour values keep changing.

@@ -48,8 +48,30 @@ Known limitations:
 
 Licence: ENTSO-E's terms of use for re-use of these three datasets are not confirmed (see [`docs/sources.md`](docs/sources.md), OQ-13). Raw ENTSO-E responses are therefore never committed; the test fixtures in `tests/fixtures/entsoe/` keep the original structure but hold synthetic values. Read the current terms and cite the source before anything built on this data is published.
 
-## Weather data
-Weather comes from [Open-Meteo](https://open-meteo.com/) (model output, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), used here non-commercially). The responses in `tests/fixtures/openmeteo/` are committed as received. Ingestion is in progress ([spec 004](specs/004-openmeteo-ingestion/requirements.md)).
+## Weather ingestion
+Hourly weather for CISO, ERCO, DE-LU, FR and ES (`temperature_2m`, `wind_speed_10m`, `wind_speed_100m`, `shortwave_radiation`, `cloud_cover`), one representative point per zone, into bronze and silver ([spec 004](specs/004-openmeteo-ingestion/requirements.md)). No API key; set `GRIDCARBON_STORAGE_URI`, then:
+
+```bash
+# backfill: UTC, exact hours, [start, end), --start not before 2022-01-01; needed before the first regular run
+uv run gridcarbon ingest openmeteo --start 2026-12-01T00:00Z --end 2026-12-02T00:00Z
+# regular run: at least the last 72 hours, plus the forecast 48 hours ahead
+uv run gridcarbon ingest openmeteo
+```
+
+Delta tables land under the storage root: `bronze/openmeteo/weather_hourly_pages/` (raw JSON), `silver/openmeteo/weather_hourly/` (one row per zone and hour), `quarantine/openmeteo/weather_hourly/` and `ops/` (shared).
+
+Known limitations:
+- Every value is weather model output, not a measurement, and future hours are forecasts.
+- One point does not represent a whole zone.
+- The model mix (`best_match`) is not pinned and can change, so a long series is not homogeneous.
+- Silver does not say whether a value was a forecast when written; `revision_count` counts forecast updates too.
+- A backfill over hours a regular run wrote overwrites them with the other endpoint's values.
+- An hour with any missing variable is not stored (counted as `skipped_hours` in `ops.pipeline_runs`).
+- A chunk with no data never advances a watermark; missing hours at the end of a window with data are marked covered.
+- A wrong coordinate is not detected.
+- Run one ingestion at a time; concurrent runs are not supported.
+
+Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), used here non-commercially. Changes: silver holds values converted to typed rows, with radiation moved to the start of the hour it covers. Anything that displays this data must show the link. The responses in `tests/fixtures/openmeteo/` are committed as received.
 
 ## Future
 Ideas deliberately left out of scope are listed here.

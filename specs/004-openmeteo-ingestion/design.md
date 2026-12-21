@@ -10,7 +10,7 @@ What is known about Open-Meteo, from the four pages read on 2026-12-21 (`/en/doc
 
 | Item | State |
 |---|---|
-| Hosts and path | **Documented:** `/v1/forecast` on `api.open-meteo.com` (the host name itself is not on the pages' text: **not verified**) and `historical-forecast-api.open-meteo.com` ("API is identical", only the host differs) |
+| Hosts and path | **Documented:** `/v1/forecast` on `api.open-meteo.com` (host **recorded**) and `historical-forecast-api.open-meteo.com` ("API is identical", only the host differs) |
 | Parameters `latitude`, `longitude`, `hourly`, `wind_speed_unit=ms`, `timezone` (default GMT), `past_days` 0–92, `forecast_days` 0–16, `past_hours`, `forecast_hours`, `start_date`/`end_date`, `start_hour`/`end_hour` | **Documented.** Inclusiveness not stated in the docs; `end_hour` **recorded** as inclusive (D-19) |
 | Variables and valid time | **Documented:** temperature, wind and cloud cover are instant; `shortwave_radiation` is the preceding hour's mean |
 | `wind_speed_100m` | Listed on the historical page; not in the Forecast API's list; **recorded** as served (D-20) |
@@ -18,7 +18,8 @@ What is known about Open-Meteo, from the four pages read on 2026-12-21 (`/en/doc
 | Errors | **Documented:** HTTP 400 with `{"error": true, "reason": ...}` |
 | Stitching | **Documented:** each model run is stitched to the previous one; historical coverage from about 2021/2022; model versions change over time |
 | Nulls, unit strings, error body, earliest dates, host agreement | **Recorded** (D-21 to D-24) |
-| Past hours changing between runs; `Retry-After` | **Not verified** (OQ-4) |
+| Past hours changing between runs | **Recorded** in the real run (D-28) |
+| `Retry-After` | **Not verified**: no 429 has been seen |
 | Limits, licence | **Documented** (D-13) |
 
 ## Components & files
@@ -85,7 +86,7 @@ In both, the last source time is the extra one D-9 needs for the radiation of th
 
 **Planner** (pure; `now` and coverage passed in)
 - Regular: `end = floor_hour(now)`; `regular_window` over the five zones; request window `[start, end + 48h)`, one chunk. The gap rule bounds it at 9 days.
-- Backfill: `backfill_window`; `split` into 7-day chunks.
+- Backfill: a `--start` before 2022-01-01 fails planning (`TooEarlyStartError`, D-23), so no request is made and `pipeline_runs` records `failed`; otherwise `backfill_window`; `split` into 7-day chunks.
 - Coverage: `coverage_chunk(chunk, end)`, so `covered_through` is never later than `end - 1h`.
 
 **Parsing** (in this order; steps 1–3 fail the chunk)
@@ -171,8 +172,8 @@ CLI: run_id, settings
 | Shift radiation to the hour it covers vs store at source time | One meaning of `period_start_utc` across sources | A row combines two source times | Shift (D-9) |
 | Skip incomplete hours vs nullable columns | No `null` overwrites; a missing variable fails loudly | One missing variable hides the other four | Skip (D-10) |
 | Wide table vs one row per variable | Simple joins | A new variable changes the schema | Wide (D-11) |
-| `start_hour`/`end_hour` vs `past_days` | Exact range, independent of the server's date | Inclusiveness to be verified | `start_hour`/`end_hour` (D-3) |
-| `best_match` vs a pinned model | Best local resolution, every variable filled | Model mix changes unannounced | `best_match` (OQ-7) |
+| `start_hour`/`end_hour` vs `past_days` | Exact range, independent of the server's date | Inclusiveness is not documented (recorded, D-19) | `start_hour`/`end_hour` (D-3) |
+| `best_match` vs a pinned model | Best local resolution, every variable filled | Model mix changes unannounced | `best_match` (D-26) |
 | Shared run skeleton vs a third copy | One failure-recording path | EIA and ENTSO-E code changes | Shared (D-15) |
 
 ## Testing strategy
@@ -197,7 +198,7 @@ Also: a full run twice over `az://`.
 
 **Recorder (D-14).** Run by Claude Code on 2026-12-21; writes each body as received with a `.meta.json` (URL, params, status, time). 30 cases: a `wind_speed_100m` probe on the Forecast API (D-17); each zone on both hosts over overlapping windows; each zone on 2016-01-01, 2021-01-01 and 2022-01-01; a date before 2016, a far future date and the hours around now on the historical host; one unknown variable (HTTP 400). Results: `docs/sources.md`.
 
-**Real run (AC-25).** Run by Claude Code against a throwaway local lake: backfill of one day, regular run, rerun, and a second rerun after a model update (OQ-4). Counts go to `docs/sources.md`.
+**Real run (AC-25).** Run by Claude Code on 2026-12-21 against a throwaway local lake: backfill of one day, regular run, rerun, a later rerun. The reruns were seconds to a minute apart, so OQ-4 was answered by comparing with the recorder's responses of 25 minutes earlier. Results: `docs/sources.md`.
 
 ## Open questions
 
@@ -205,4 +206,4 @@ See `requirements.md` section 6.
 
 ## Related ADRs
 
-0001, 0005, 0009, 0010, 0011, 0012. No new ADR is proposed and no decision here contradicts one. ADR-0005 speaks of EIA and ENTSO-E only; whether to add weather (two endpoints, forecasts that become the past value) is the human's call in PR3.
+0001, 0005, 0009, 0010, 0011, 0012. No new ADR is proposed and no decision here contradicts one. ADR-0005 has a short weather note (decision 11).

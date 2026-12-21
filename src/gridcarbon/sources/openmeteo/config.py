@@ -6,7 +6,7 @@ API key (D-12). `D-n` refers to `specs/004-openmeteo-ingestion/requirements.md`.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Final
 
@@ -70,6 +70,10 @@ MIN_REQUEST_INTERVAL_SECONDS: Final = 1.0
 # D-6, D-3: hours re-pulled before a window; forecast hours requested after a regular run's end.
 REPROCESSING_WINDOW: Final = timedelta(hours=72)
 FORECAST_HORIZON: Final = timedelta(hours=48)
+
+# D-23 (amended): the earliest `--start` a backfill accepts; all five variables exist for every
+# zone from then.
+EARLIEST_START: Final = datetime(2022, 1, 1, tzinfo=UTC)
 
 # FR-5: largest backfill chunk. D-6: largest gap a regular run accepts.
 CHUNK_SIZE: Final = timedelta(days=7)
