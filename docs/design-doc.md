@@ -46,6 +46,8 @@ Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly`
 - Revisions and late data: see ADR-0005.
 - Coverage does not tell whether a series still publishes. That is per-series freshness over silver, which is not built yet and is required in the orchestration spec.
 
+- Gold `clean_cheap_window_score` is a percentile rank within one zone over its trailing 30 days. US scores use carbon only, EU scores carbon and price: **the two are not comparable**, and neither compares zones (specs/005 D-21).
+
 ## 6. Open items
 - Spike results (spec 001) may amend storage access (ADR-0009/0011).
 - Data model detail → spec 004 (dbt).

@@ -1,6 +1,6 @@
 # ADR-0009: delta-rs is the single Delta writer; dbt-duckdb computes, a CLI step publishes gold
 
-- **Status:** Accepted — spike 001 SQ-3 on Azurite: concurrent MERGEs conflict; ADLS not yet tested; dbt/gold write path not tested (deferred to the gold spec)
+- **Status:** Accepted — spike 001 SQ-3 on Azurite: concurrent MERGEs conflict; ADLS not yet tested; spike 005 (2026-12-23) confirmed the dbt/gold write path on a local lake and Azurite, without pyarrow
 - **Date:** 2026-11-16
 
 ## Context
@@ -22,6 +22,11 @@ dbt-duckdb is our modelling tool. DuckDB's `delta` extension can now write to De
 ## Consequences
 **Positive:** one write path with `MERGE` everywhere; a natural "quality gate" between dbt and published gold; consistent table features.
 **Negative:** an extra step and a little glue code (DuckDB → Arrow → delta-rs); gold briefly lives in DuckDB before publishing (memory bound by gold size — small for this project).
+
+## Confirmed by spike 005 (`docs/spikes/005-dbt-findings.md`)
+- dbt-duckdb reads silver with `delta_scan`; dbt-duckdb's `delta` plugin is not used (it needs pyarrow).
+- DuckDB results reach delta-rs through the Arrow PyCapsule interface (`arro3`).
+- The publish step must conform the result: DuckDB exports every column as nullable, labels timestamps with the session time zone and exports integer sums as `decimal128`.
 
 ## Revisit when
 DuckDB's Delta extension supports `MERGE` and is proven stable with delta-rs-written tables.
