@@ -337,3 +337,17 @@ started empty, no `.env`. 4 runs, 5 requests each (20 in all).
   12 of 355 past hours differed in run 2 (before `12-21T12`): only `wind_speed_100m`, only CISO and
   ERCO, `12-21T06` to `T11`, by at most 0.59 m/s. 152 of 240 future hours differed, as forecasts do.
   Which model update caused it is not known, nor how long after an hour values keep changing.
+
+## Reference reading for spec 005 (2026-12-23)
+
+**Emission factors** 📄 Lifecycle medians, gCO2eq/kWh, from [IPCC AR5 WG3 Annex III](https://www.ipcc.ch/site/assets/uploads/2018/02/ipcc_wg3_ar5_annex-iii.pdf), Table A.III.2, p. 1335: coal (PC) 820, gas (combined cycle) 490, biomass (dedicated) 230, geothermal 38, hydropower 24, nuclear 12, CSP 27, solar PV utility 48, solar PV rooftop 41, wind onshore 11, wind offshore 12, ocean 17 (pre-commercial). The table has **no** oil, waste, peat, oil shale, coal-derived gas, "other" or storage row. [IPCC SRREN Annex II](https://www.ipcc.ch/site/assets/uploads/2018/03/Annex-II-Methodology-1.pdf), Table A.II.4, p. 982, gives a 50th percentile of 840 for oil (used for `oil`: spec 005 D-13).
+
+**Generation codes** 📄
+- EIA: [EIA930_Reference_Tables.xlsx](https://www.eia.gov/electricity/930-content/EIA930_Reference_Tables.xlsx), sheet "Energy Sources" (tables updated 2026-12-22): `BAT`, `COL`, `GEO`, `NG`, `NUC`, `OES`, `OIL`, `OTH`, `PS`, `SNB`, `SUN`, `UES`, `UNK`, `WAT` ("Hydro and pumped storage"), `WNB`, `WND`, and the aggregate `SYS`.
+- ENTSO-E: [code list version 96](https://eepublicdownloads.blob.core.windows.net/public-cdn-container/clean-documents/EDI/Library/CodelistV96.zip), `StandardAssetTypeList`: `B01` to `B20` production types and `B25` "Energy storage". The list holds further codes (`B26` upwards) that were not seen in `A75` responses.
+
+**DE-LU day-ahead sequences** (spec 005 D-9)
+- ❓ No ENTSO-E statement was found that says which `classificationSequence` position is SDAC. The Transparency help centre refused automated fetches (HTTP 403).
+- 👁 In the recorded `A44` response for delivery day 2025-09-30 (`mtu_change_candidate_day_ahead_price_de_lu`; sequence and resolution are not changed by the sanitizer), sequence **1** is `PT60M` and sequence 2 is `PT15M`. From delivery day 2025-10-01 both are `PT15M`.
+- 📄 SDAC moved to a 15-minute market time unit for delivery day 2025-10-01 ([SDAC/MCSC, 2025-09-12](https://eepublicdownloads.blob.core.windows.net/public-cdn-container/clean-documents/Network%20codes%20documents/NC%20CACM/SDAC%202025/SDAC-MCSC%20Confirms%20the%20Go-Live%20of%2015-Minute%20MTU%20in%20SDAC%20on%2030%20September.pdf)). Inference: sequence 1, hourly until then, is SDAC.
+- Secondary: the `entsoe-py` maintainer states that sequence 1 is the SDAC market ([issue 521](https://github.com/fboerman/entsoe-py/issues/521)).
