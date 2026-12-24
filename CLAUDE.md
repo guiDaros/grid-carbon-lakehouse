@@ -74,6 +74,9 @@ uv run gridcarbon ingest entsoe --start 2026-12-01T00:00Z --end 2026-12-02T00:00
 uv run gridcarbon ingest openmeteo  # regular run (no key; needs GRIDCARBON_STORAGE_URI); exit 1 on failure, also if a zone has no data
 # backfill: both flags or neither; UTC, exact hours, [start, end); --start not before 2022-01-01; a zone with no data warns, the run succeeds
 uv run gridcarbon ingest openmeteo --start 2026-12-01T00:00Z --end 2026-12-02T00:00Z
+# dbt build on a lake ingested from the recorded fixtures (no API call). The first run downloads
+# DuckDB extensions into ~/.duckdb/extensions/; later runs work offline
+uv run python tests/tools/make_silver_lake.py data/fixture-lake data/fixture-gold
 uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```
 

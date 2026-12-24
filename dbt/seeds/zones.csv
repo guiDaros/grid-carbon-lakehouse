@@ -1,0 +1,6 @@
+zone,region,source_system,price_sequence
+CISO,US,eia,
+ERCO,US,eia,
+DE-LU,EU,entsoe,1
+FR,EU,entsoe,
+ES,EU,entsoe,

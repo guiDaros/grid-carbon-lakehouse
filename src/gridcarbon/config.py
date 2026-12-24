@@ -90,6 +90,8 @@ class Settings(BaseSettings):
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     storage_uri: str | None = None
+    # The dbt project of the gold build; relative to the working directory (spec 005).
+    dbt_project_dir: str = "dbt"
     # Source credentials keep the unprefixed names used in `.env.example`.
     eia_api_key: SecretStr | None = Field(default=None, validation_alias="EIA_API_KEY")
     entsoe_api_token: SecretStr | None = Field(default=None, validation_alias="ENTSOE_API_TOKEN")

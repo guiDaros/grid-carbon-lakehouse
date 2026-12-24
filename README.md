@@ -73,6 +73,19 @@ Known limitations:
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), used here non-commercially. Changes: silver holds values converted to typed rows, with radiation moved to the start of the hour it covers. Anything that displays this data must show the link. The responses in `tests/fixtures/openmeteo/` are committed as received.
 
+## Gold build
+
+The dbt project in `dbt/` builds the hourly gold models from silver (spec 005). Publishing them
+to Delta is not implemented yet. To build from the recorded fixtures, with no API call:
+
+```bash
+uv run python tests/tools/make_silver_lake.py data/fixture-lake data/fixture-gold
+```
+
+The result is `data/fixture-gold/gold.duckdb`. The first run on a machine downloads the DuckDB
+`delta` extension (and `azure` for an `az://` lake) into `~/.duckdb/extensions/`; later runs need
+no network. US and EU `clean_cheap_window_score` values are not comparable.
+
 ## Future
 Ideas deliberately left out of scope are listed here.
 - Rebuild silver from bronze.

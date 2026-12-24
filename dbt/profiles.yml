@@ -1,0 +1,18 @@
+# Holds no path and no credential: the database path comes from the environment, the lake root
+# from a var, and storage access is set up by gridcarbon.dbt_plugin (NFR-3, D-10).
+# Both targets are the same today: storage.configure_duckdb decides from the root.
+gridcarbon:
+  target: local
+  outputs:
+    local: &duckdb
+      type: duckdb
+      path: "{{ env_var('GRIDCARBON_DBT_DATABASE') }}"
+      threads: 1
+      settings:
+        TimeZone: UTC
+        threads: 1  # D-19
+      plugins:
+        - module: gridcarbon.dbt_plugin
+          config:
+            root: "{{ var('storage_root') }}"
+    azurite: *duckdb

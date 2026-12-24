@@ -1,0 +1,45 @@
+version: 2
+seeds:
+  - name: energy_sources
+    description: >
+      One row per energy source (spec 005 D-1, D-13, D-14, D-16, D-17). Factors in gCO2eq/kWh,
+      lifecycle; no factor means the source is left out of the carbon intensity.
+    columns:
+      - name: energy_source
+        data_tests: [not_null, unique]
+      - name: is_renewable
+        data_tests: [not_null]
+      - name: is_storage
+        data_tests: [not_null]
+  - name: source_codes
+    description: EIA fueltype and ENTSO-E psr_type to energy source (D-2).
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [source_system, code]
+    columns:
+      - name: source_system
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [eia, entsoe]
+      - name: code
+        data_tests: [not_null]
+      - name: energy_source
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('energy_sources')
+                field: energy_source
+  - name: zones
+    description: The five zones; price_sequence is the day-ahead series that is the price (D-9).
+    columns:
+      - name: zone
+        data_tests: [not_null, unique]
+      - name: region
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [US, EU]
