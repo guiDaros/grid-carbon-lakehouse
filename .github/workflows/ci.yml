@@ -77,6 +77,13 @@ jobs:
       - run: uv sync --locked
       # `CI` is set by GitHub, so an unreachable Azurite fails the job instead of skipping.
       - run: uv run --no-sync pytest -m integration
+      # Ingests the recorded fixtures (no source API call) and builds gold from them (spec 005,
+      # T6). The DuckDB extensions are downloaded by the runner (spike 005 F-7); not cached,
+      # see specs/005-gold/design.md, "CI and extensions".
+      - name: dbt build on a lake from the recorded fixtures
+        run: >-
+          uv run --no-sync python tests/tools/make_silver_lake.py
+          "$RUNNER_TEMP/lake" "$RUNNER_TEMP/gold"
 
   gitleaks:
     name: gitleaks

@@ -1,0 +1,49 @@
+# Built by gridcarbon.gold.build, which passes the silver locations and the build time as vars.
+name: gridcarbon
+version: "1.0"
+profile: gridcarbon
+
+model-paths: [models]
+seed-paths: [seeds]
+macro-paths: [macros]
+test-paths: [tests]
+
+# NFR-6.
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  gridcarbon:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: table
+    gold:
+      +materialized: table
+      +contract:
+        enforced: true
+
+seeds:
+  gridcarbon:
+    energy_sources:
+      +column_types:
+        energy_source: varchar
+        factor_g_per_kwh: double
+        factor_source: varchar
+        factor_table: varchar
+        factor_row: varchar
+        factor_statistic: varchar
+        factor_page: bigint
+        is_renewable: boolean
+        is_storage: boolean
+    source_codes:
+      +column_types:
+        source_system: varchar
+        code: varchar
+        energy_source: varchar
+    zones:
+      +column_types:
+        zone: varchar
+        region: varchar
+        source_system: varchar
+        price_sequence: varchar

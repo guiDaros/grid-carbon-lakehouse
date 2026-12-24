@@ -1,0 +1,191 @@
+version: 2
+models:
+  - name: dim_zone
+    description: The five zones.
+    columns:
+      - name: zone
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - unique
+          - accepted_values:
+              arguments:
+                values: [CISO, ERCO, DE-LU, FR, ES]
+      - name: region
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [US, EU]
+      - name: source_system
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [eia, entsoe]
+      - name: price_sequence
+        data_type: varchar
+  - name: dim_energy_source
+    description: Energy sources, their emission factor and its reference.
+    columns:
+      - name: energy_source
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - unique
+      - name: factor_g_per_kwh
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1000
+      - name: factor_source
+        data_type: varchar
+      - name: factor_table
+        data_type: varchar
+      - name: factor_row
+        data_type: varchar
+      - name: factor_statistic
+        data_type: varchar
+      - name: factor_page
+        data_type: bigint
+      - name: is_renewable
+        data_type: boolean
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+      - name: is_storage
+        data_type: boolean
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+  - name: fct_generation_hourly
+    description: Generation per zone, hour and energy source; storage is in no total.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [zone, hour_utc, energy_source]
+    columns:
+      - name: zone
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [CISO, ERCO, DE-LU, FR, ES]
+          - relationships:
+              arguments:
+                to: ref('dim_zone')
+                field: zone
+      - name: hour_utc
+        data_type: timestamp with time zone
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+      - name: energy_source
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_energy_source')
+                field: energy_source
+      - name: generation_mwh
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+  - name: fct_zone_hourly
+    description: "Per zone and hour. US (carbon) and EU (carbon_price) scores are not comparable."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [zone, hour_utc]
+    columns:
+      - name: zone
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [CISO, ERCO, DE-LU, FR, ES]
+          - relationships:
+              arguments:
+                to: ref('dim_zone')
+                field: zone
+      - name: hour_utc
+        data_type: timestamp with time zone
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+      - name: generation_mwh
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+      - name: factor_coverage_pct
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 100
+      - name: carbon_intensity_g_per_kwh
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1000
+      - name: renewable_share_pct
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 100
+      - name: demand_mwh
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+      - name: price_eur_per_mwh
+        data_type: double
+      - name: temperature_2m
+        data_type: double
+      - name: wind_speed_10m
+        data_type: double
+      - name: wind_speed_100m
+        data_type: double
+      - name: shortwave_radiation
+        data_type: double
+      - name: cloud_cover
+        data_type: double
+      - name: clean_cheap_window_score
+        data_type: double
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1
+      - name: score_basis
+        data_type: varchar
+        constraints: [{type: not_null}]
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [carbon, carbon_price]

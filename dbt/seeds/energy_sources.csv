@@ -1,0 +1,20 @@
+energy_source,factor_g_per_kwh,factor_source,factor_table,factor_row,factor_statistic,factor_page,is_renewable,is_storage
+coal,820,IPCC AR5 WG3 Annex III,A.III.2,Coal - PC,lifecycle median,1335,false,false
+gas,490,IPCC AR5 WG3 Annex III,A.III.2,Gas - Combined Cycle,lifecycle median,1335,false,false
+biomass,230,IPCC AR5 WG3 Annex III,A.III.2,Biomass - dedicated,lifecycle median,1335,true,false
+geothermal,38,IPCC AR5 WG3 Annex III,A.III.2,Geothermal,lifecycle median,1335,true,false
+hydro,24,IPCC AR5 WG3 Annex III,A.III.2,Hydropower,lifecycle median,1335,true,false
+nuclear,12,IPCC AR5 WG3 Annex III,A.III.2,Nuclear,lifecycle median,1335,false,false
+solar,48,IPCC AR5 WG3 Annex III,A.III.2,Solar PV - utility,lifecycle median,1335,true,false
+wind_onshore,11,IPCC AR5 WG3 Annex III,A.III.2,Wind onshore,lifecycle median,1335,true,false
+wind_offshore,12,IPCC AR5 WG3 Annex III,A.III.2,Wind offshore,lifecycle median,1335,true,false
+marine,17,IPCC AR5 WG3 Annex III,A.III.2,Ocean (pre-commercial),lifecycle median,1335,true,false
+oil,840,IPCC SRREN Annex II,A.II.4,Oil,lifecycle 50th percentile,982,false,false
+coal_derived_gas,,,,,,,false,false
+oil_shale,,,,,,,false,false
+peat,,,,,,,false,false
+waste,,,,,,,false,false
+other_renewable,,,,,,,true,false
+other,,,,,,,false,false
+unknown,,,,,,,false,false
+storage,,,,,,,false,true

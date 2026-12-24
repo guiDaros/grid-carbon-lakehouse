@@ -15,7 +15,7 @@
 | `dbt/models/gold/` | The four gold models, contracts and tests | 2 |
 | `src/gridcarbon/dbt_plugin.py` | `configure_connection` → `storage.configure_duckdb` (D-10) | 2 |
 | `src/gridcarbon/gold/build.py` | Silver locations (through `table_uri`), `dbtRunner`, result summary, closing dbt's connection (F-6) | 2 |
-| `tests/tools/make_silver_lake.py` | A small synthetic silver lake written with the real silver schemas, for tests and CI | 2 |
+| `tests/tools/make_silver_lake.py` | Silver lakes for tests and CI: hand-written rows through the silver writers, or the recorded fixtures through the ingestion code | 2 |
 | `src/gridcarbon/gold/schemas.py` | Delta schema and key of each gold table | 3 |
 | `src/gridcarbon/gold/publish.py` | Conform, compare, write, count | 3 |
 | `src/gridcarbon/delta_io.py` | `merge` gains delete-in-window; `replace_if_changed` for dimensions | 3 |
@@ -84,14 +84,16 @@ A row exists for every zone-hour that has a generation, demand or price row in s
 `factor_g_per_kwh` (nullable), `factor_source`, `factor_table`, `factor_row`, `factor_statistic`, `factor_page` (nullable), `is_renewable`, `is_storage`.
 
 ### Tests
-`not_null` and `unique` on keys (a combination test on composite keys, written here: no `dbt_utils`); `relationships` from facts to dimensions and from staging codes to `source_codes` (severity error); `accepted_values` for `zone`, `region`, `score_basis`, `units`; ranges: intensity 0 to 1000, shares and coverage 0 to 100, score 0 to 1, generation and demand ≥ 0. Price has no range: negative prices are real.
+The staging-code relationship is a test of our own (`known_code`) that raises, so that the build result names the unmapped code (AC-2). `not_null` and `unique` on keys (a combination test on composite keys, written here: no `dbt_utils`); `relationships` from facts to dimensions and from staging codes to `source_codes` (severity error); `accepted_values` for `zone`, `region`, `score_basis`, `units`; ranges: intensity 0 to 1000, shares and coverage 0 to 100, score 0 to 1, generation and demand ≥ 0. Price has no range: negative prices are real.
 
 ## Models
+
+A zone-hour is made by a `fuel_type_hourly` or `generation_by_type` row, a realised `D` row, an `actual_load` row or a price row of the zone's sequence; `DF`, `NG` and other sequences make none. `stg_eia__interchange_hourly` is disabled when its table is missing (it is not required and no gold model reads it). `int_zone_hours.is_incomplete` is `covered < expected`: an hour of a day with no generation series has no generation but is not counted (D-18, known limitation).
 
 1. **Series hours.** For each (zone, code, [direction,] resolution, hour): count of intervals and mean. Full means 3600 / resolution intervals. The finest full resolution wins (D-4).
 2. **ENTSO-E code hour.** Both directions together: covered when the intervals of `generation` and `consumption` at one resolution make up the hour; generation = sum of the generation intervals / intervals per hour (D-18).
 3. **EIA code hour.** One row per (respondent, fueltype, hour); `null` value = not covered; negative → 0 (D-15).
-4. **Expected series.** Distinct codes per (zone, UTC day). Hour complete ⇔ covered codes = expected codes.
+4. **Expected series.** Distinct non-storage codes per (zone, UTC day). Hour complete ⇔ covered expected codes = expected codes (D-18). Storage codes are never expected.
 5. **Zone hour.** Aggregates over non-storage sources; demand, price and weather joined on (zone, hour).
 6. **Score.** A window over `range between interval 719 hours preceding and current row` per zone (D-21).
 
@@ -128,7 +130,7 @@ Required silver tables: `eia/region_hourly`, `eia/fuel_type_hourly`, `entsoe/act
 
 ## CI and extensions
 
-The `integration` job writes a lake with `make_silver_lake.py` (local and Azurite) and runs the build through pytest, so no new job or action. The job downloads `delta` and `azure` as it already does (F-7); caching them is not added until the download proves slow or flaky. A production image must install both at build time (ADR-0004 note).
+The `integration` job runs the tests, which build from hand-written and fixture lakes (local and Azurite), and then one explicit step: `make_silver_lake.py` ingests the recorded fixtures into a local lake and runs `dbt build` on it, so no new job or action. The fixtures of the three sources are of different dates; the mocked weather answers hour `t` with the values recorded for `t` + 3 days. The job downloads `delta` and `azure` as it already does (F-7); caching them is not added until the download proves slow or flaky. A production image must install both at build time (ADR-0004 note).
 
 ## Trade-offs
 

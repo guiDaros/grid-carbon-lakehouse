@@ -1,0 +1,67 @@
+version: 2
+models:
+  - name: stg_eia__region_hourly
+    columns:
+      - name: units
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [megawatthours]
+  - name: stg_eia__fuel_type_hourly
+    columns:
+      - name: fueltype
+        data_tests:
+          - known_code:
+              arguments:
+                source_system: eia
+      - name: units
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [megawatthours]
+  - name: stg_entsoe__actual_load
+    columns:
+      - name: resolution
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [PT15M, PT30M, PT60M]
+      - name: units
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [MAW]
+  - name: stg_entsoe__generation_by_type
+    columns:
+      - name: psr_type
+        data_tests:
+          - known_code:
+              arguments:
+                source_system: entsoe
+      - name: direction
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [generation, consumption]
+      - name: resolution
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [PT15M, PT30M, PT60M]
+      - name: units
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [MAW]
+  - name: stg_entsoe__day_ahead_price
+    columns:
+      - name: resolution
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [PT15M, PT30M, PT60M]
+      - name: units
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [EUR/MWH]
