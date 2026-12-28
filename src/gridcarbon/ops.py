@@ -133,6 +133,10 @@ class StreamCounts:
 
     `skipped_hours` (specs/004, D-10) is zone -> chunk start -> hours skipped for a `null`; present
     only for a zone and chunk with at least one, and left out of the JSON like `empty_zones`.
+
+    `deleted` and `null_hours` (specs/005, FR-14) are set by `publish gold` only: rows deleted from
+    a gold table, and zone -> hours of the window whose generation is `null` because a series is
+    incomplete (D-18). Left out of the JSON when `None` and when empty.
     """
 
     chunks: int = 0
@@ -143,6 +147,8 @@ class StreamCounts:
     quarantined: int = 0
     empty_zones: tuple[str, ...] = ()
     skipped_hours: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    deleted: int | None = None
+    null_hours: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -365,6 +371,10 @@ def _counts_json(counts: StreamCounts) -> dict[str, object]:
         del fields["empty_zones"]
     if not counts.skipped_hours:
         del fields["skipped_hours"]
+    if counts.deleted is None:
+        del fields["deleted"]
+    if not counts.null_hours:
+        del fields["null_hours"]
     return fields
 
 

@@ -52,11 +52,11 @@ Before building any pipeline we need (a) a repository skeleton that enforces qua
 - NFR-5: Plain `uv run pytest` runs unit tests only (`addopts = -m "not integration"`, marker registered); integration tests run with `uv run pytest -m integration`.
 
 ## Acceptance criteria
-- [ ] AC-1: On a clean clone, `uv sync && uv run pytest` passes without Docker.
-- [ ] AC-2: With `docker compose up -d azurite`, `uv run pytest -m integration` passes and covers SQ-1…SQ-6 (or documents the fallback taken).
-- [ ] AC-3: CI is green on `main`: ruff, mypy --strict, unit, integration (Azurite service container), gitleaks.
+- [x] AC-1: On a clean clone, `uv sync && uv run pytest` passes without Docker. — Evidence: 2026-12-28, clean clone of `main` (`08b440f`), Windows, packages from the local uv cache: `uv sync`, then `uv run pytest`, 1770 passed with no Azurite running.
+- [x] AC-2: With `docker compose up -d azurite`, `uv run pytest -m integration` passes and covers SQ-1…SQ-6 (or documents the fallback taken). — Evidence: `tests/integration/test_spike_sq1.py` to `test_spike_sq6.py`, in the integration suite run of 2026-12-28 against Azurite; results and fallbacks in `docs/spikes/001-findings.md`.
+- [x] AC-3: CI is green on `main`: ruff, mypy --strict, unit, integration (Azurite service container), gitleaks. — Evidence: CI green on `main`, confirmed by the human on the Actions page, 2026-12-28.
 - [x] AC-4: `gridcarbon check-credentials` returns OK for EIA and ENTSO-E with real keys in `.env` (manual).
-- [ ] AC-5: Tests prove: settings fail fast per variable (FR-3); window parser rejects naive/inverted windows (FR-6); local relative path → absolute `file:///` (FR-5); secrets never appear in logs (NFR-2).
+- [x] AC-5: Tests prove: settings fail fast per variable (FR-3); window parser rejects naive/inverted windows (FR-6); local relative path → absolute `file:///` (FR-5); secrets never appear in logs (NFR-2). — Evidence: settings: `test_config.py::test_unset_setting_fails_when_required`, `test_empty_setting_counts_as_missing`, `test_storage.py::test_az_access_without_a_connection_string_names_the_variable`; windows: `test_windows.py::test_naive_datetime_is_rejected`, `test_start_not_before_end_is_rejected_naming_both_arguments`; path: `test_config.py::test_relative_local_path_becomes_absolute_file_uri`; secrets: `test_logging.py` (redaction tests).
 - [x] AC-6: `docs/spikes/001-findings.md` records each SQ result, versions used, and fallbacks taken.
 - [x] AC-7: **Human** updates ADR-0001/0009/0010/0011 status based on the findings.
 - [x] AC-8: `docs/sources.md` resolves the ❓ items for EIA (UTC under `frequency=hourly`, inclusive/exclusive `start`/`end`, rate limits) and ENTSO-E (rate limits, error document).

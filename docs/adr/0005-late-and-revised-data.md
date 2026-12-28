@@ -45,7 +45,7 @@ The first version of this ADR (2026-11-16) fixed the broad shape: append-only br
 
 **9. The size of the re-pull window per source is open (002 OQ-20; 003 D-6).** All sources use 72 hours. Observed EIA publication lags at 2026-12-10T11Z, from the latest `period_start_utc` in silver: `region-data` about 1 hour, `fuel-type-data` about 1.2 days, `interchange-data` about 2.2 days, which leaves about 18 hours of margin under 72 hours for interchange (`docs/sources.md`, "Real run (spec 002, T10)"). ENTSO-E lag has not been measured (003 OQ-8; the real run of spec 003 is to measure it). A window per route is decided when per-series freshness measurements exist.
 
-**10. Gold** is recomputed for affected windows only. This remains the intent for the gold spec; no gold exists yet.
+**10. Gold** is rebuilt from all of silver on every publish (amended with spec 005, which replaces "recomputed for affected windows only"; D-22 and design, "Trade-offs"): simpler and deterministic, and the score needs history; time and memory grow with history. `publish gold` writes the chosen window (by default every hour) with `MERGE`: a matched row changes only if a value differs, and a row the build no longer has is deleted. So unchanged silver adds no commit, and gold holds no orphan of a revision.
 
 **11. Weather (Open-Meteo, specs/004)** follows decisions 1 and 3 to 8, with these differences:
 - Values are model output. A forecast hour is stored in silver and later overwritten by the value of the same hour once past; past hours can change between model runs too (004 D-28). `revision_count` counts both.

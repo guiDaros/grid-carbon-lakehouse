@@ -271,3 +271,20 @@ def test_empty_zones_are_written_to_route_counts_only_when_there_are_some(
     assert list(stored["region-data"]) == sorted(
         ["chunks", "pages", "rows_fetched", "inserted", "updated", "quarantined"]
     )
+
+
+def test_deleted_and_null_hours_are_written_only_by_a_run_that_sets_them(
+    root: str, settings: Settings
+) -> None:
+    """specs/005, FR-14: `deleted` 0 is a count and is written; the ingest rows are unchanged."""
+    counts = {
+        REGION_REALISED: StreamCounts(chunks=1),
+        REGION_FORECAST: StreamCounts(deleted=0, null_hours={"CISO": 2, "FR": 0}),
+    }
+
+    record_run(root, settings, replace(SUCCEEDED, route_counts=counts))
+
+    stored = json.loads(str(rows(root)["run-1"]["route_counts"]))
+    assert not {"deleted", "null_hours"} & set(stored["region-data"])
+    assert stored["region-data:forecast"]["deleted"] == 0
+    assert stored["region-data:forecast"]["null_hours"] == {"CISO": 2, "FR": 0}

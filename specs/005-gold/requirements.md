@@ -60,6 +60,7 @@ Turn the silver tables of specs 002, 003 and 004 into tested hourly gold tables 
 | D-22 | Window | `--start` / `--end` select the hours published; the build reads all of silver. Without them every hour is published. Publish deletes and rewrites gold within the published window: afterwards the window holds exactly the rows of the build, with no orphan rows. Rows that did not change are not rewritten (`design.md`, "Idempotency"; NFR-1). | Decision, 2026-12-23 |
 | D-23 | Future hours | Weather is `null` for an hour that had not ended when the build started. A day-ahead price for a future hour is published. | Decision, 2026-12-23; 004 requirement "shall not present future hours as observed weather" |
 | D-24 | dbt version | Stay on `dbt-core` 1.12 with `dbt-duckdb` 1.12 and accept the risk: `dbt-core` 1.12 requires `dbt-core-experimental-parser`, a source-only package whose build downloads a binary from outside PyPI (GitHub releases, SHA-256 checked). The wanted pin to 1.11 does not resolve: `dbt-core` 1.11 needs `pathspec<0.13` and `mypy>=2.4.1` needs `pathspec>=1.0`. `tzdata` and `pytz` arrive transitively; our code must not rely on them, and the `ZoneInfo` test stays. Revisit when a `dbt-core` without the download resolves, or `mypy` is allowed to go back to 1.x. | Decision, 2026-12-23; spike 005 F-9 |
+| D-25 | Low factor coverage (OQ-5) | The intensity is kept whatever its coverage, and `factor_coverage_pct` is published next to it. No threshold-based `null` for now. | Decision, 2026-12-28; `sources.md`, "Gold real run (spec 005)" |
 
 ## 3. Functional requirements
 
@@ -90,27 +91,27 @@ Turn the silver tables of specs 002, 003 and 004 into tested hourly gold tables 
 
 ## 5. Acceptance criteria
 
-- [ ] AC-1 (FR-1): Given the factor seed, then every factor equals the value of `design.md` and every row with a factor names source, table and page (`oil`: SRREN Annex II, Table A.II.4, p. 982).
-- [ ] AC-2 (FR-2): Given silver with an unmapped `fueltype` or `psr_type`, when the build runs, then it fails naming the code and nothing is published.
-- [ ] AC-3 (FR-3, D-4): Given four quarters 100, 200, 300, 400 MW, then the hour is 250 MWh; given three of them, then `null`, counted.
-- [ ] AC-4 (FR-3, D-4): Given an hour fully covered at `PT15M` and at `PT60M`, then `PT15M` is used; given `PT15M` partial and `PT60M` present, then `PT60M`.
-- [ ] AC-5 (FR-3, D-18): Given a code that switches from consumption to generation within an hour, then the hour is complete and the consumption quarters count as 0 generation.
-- [ ] AC-6 (FR-3, D-18): Given a code present earlier that day and missing from an hour, then the hour's intensity and share are `null`, the row exists and the zone's count of `null` hours includes it.
-- [ ] AC-7 (FR-4): Given known generation of coal, wind, oil, waste, storage discharge and pumping, then intensity, share, total and `factor_coverage_pct` equal hand-computed values.
-- [ ] AC-8 (FR-4, D-15): Given a negative EIA value, then it counts as 0.
-- [ ] AC-9 (FR-5, FR-6): Given both DE-LU sequences, then the price is the mean of sequence 1; FR and ES prices are published; US prices are `null`; `DF` rows are not demand.
-- [ ] AC-10 (FR-7, D-23): Given weather for past and future hours, then past hours carry it and future hours do not.
-- [ ] AC-11 (FR-8, D-21): Given a known series of values, then scores equal hand-computed values; with 23 hours, `null`; an EU hour without price, `null`.
-- [ ] AC-12 (FR-9): Given each kind of bad data (duplicate key, out-of-range value, unknown zone), then a test fails the build.
-- [ ] AC-13 (FR-10): Given a failing dbt test, then no gold table changes and the run is recorded as `failed`.
-- [ ] AC-14 (FR-11): Given a gold table whose schema differs from a model, then no gold table changes.
-- [ ] AC-15 (FR-12, NFR-1): Given the same silver published twice, then gold is identical and no commit is added.
-- [ ] AC-16 (FR-12): Given a revised silver value, then only the affected rows change.
-- [ ] AC-17 (FR-13, D-22): Given a window, then rows outside it are untouched, and a row inside it that the build no longer has is deleted.
-- [ ] AC-18 (FR-14, FR-15): Given a successful run, a failed run and a missing silver table, then each has one `pipeline_runs` row that says so.
-- [ ] AC-19 (NFR-3, NFR-4, NFR-6): Given a publish on Azurite, then the key is in no log, file or database, and log lines are JSON.
-- [ ] AC-20 (NFR-5): Given a pull request, then CI runs `dbt build` on a generated silver lake.
-- [ ] AC-21 (D-11): Given one day of all three sources ingested into a scratch lake and published, then row counts, incomplete hours, coverage, a rerun and the answer to OQ-4 are recorded in `docs/sources.md` (manual check).
+- [x] AC-1 (FR-1): Given the factor seed, then every factor equals the value of `design.md` and every row with a factor names source, table and page (`oil`: SRREN Annex II, Table A.II.4, p. 982).
+- [x] AC-2 (FR-2): Given silver with an unmapped `fueltype` or `psr_type`, when the build runs, then it fails naming the code and nothing is published.
+- [x] AC-3 (FR-3, D-4): Given four quarters 100, 200, 300, 400 MW, then the hour is 250 MWh; given three of them, then `null`, counted.
+- [x] AC-4 (FR-3, D-4): Given an hour fully covered at `PT15M` and at `PT60M`, then `PT15M` is used; given `PT15M` partial and `PT60M` present, then `PT60M`.
+- [x] AC-5 (FR-3, D-18): Given a code that switches from consumption to generation within an hour, then the hour is complete and the consumption quarters count as 0 generation.
+- [x] AC-6 (FR-3, D-18): Given a code present earlier that day and missing from an hour, then the hour's intensity and share are `null`, the row exists and the zone's count of `null` hours includes it.
+- [x] AC-7 (FR-4): Given known generation of coal, wind, oil, waste, storage discharge and pumping, then intensity, share, total and `factor_coverage_pct` equal hand-computed values.
+- [x] AC-8 (FR-4, D-15): Given a negative EIA value, then it counts as 0.
+- [x] AC-9 (FR-5, FR-6): Given both DE-LU sequences, then the price is the mean of sequence 1; FR and ES prices are published; US prices are `null`; `DF` rows are not demand.
+- [x] AC-10 (FR-7, D-23): Given weather for past and future hours, then past hours carry it and future hours do not.
+- [x] AC-11 (FR-8, D-21): Given a known series of values, then scores equal hand-computed values; with 23 hours, `null`; an EU hour without price, `null`.
+- [x] AC-12 (FR-9): Given each kind of bad data (duplicate key, out-of-range value, unknown zone), then a test fails the build.
+- [x] AC-13 (FR-10): Given a failing dbt test, then no gold table changes and the run is recorded as `failed`.
+- [x] AC-14 (FR-11): Given a gold table whose schema differs from a model, then no gold table changes.
+- [x] AC-15 (FR-12, NFR-1): Given the same silver published twice, then gold is identical and no commit is added.
+- [x] AC-16 (FR-12): Given a revised silver value, then only the affected rows change.
+- [x] AC-17 (FR-13, D-22): Given a window, then rows outside it are untouched, and a row inside it that the build no longer has is deleted.
+- [x] AC-18 (FR-14, FR-15): Given a successful run, a failed run and a missing silver table, then each has one `pipeline_runs` row that says so.
+- [x] AC-19 (NFR-3, NFR-4, NFR-6): Given a publish on Azurite, then the key is in no log, file or database, and log lines are JSON.
+- [x] AC-20 (NFR-5): Given a pull request, then CI runs `dbt build` on a generated silver lake.
+- [x] AC-21 (D-11): Given one day of all three sources ingested into a scratch lake and published, then row counts, incomplete hours, coverage, a rerun and the answer to OQ-4 are recorded in `docs/sources.md` (manual check).
 
 ## 6. Open questions
 
@@ -120,7 +121,7 @@ Each open question names the task whose evidence or delivery answers it.
 - **OQ-2:** Closed, 2026-12-23 -> D-9. The DE-LU sequence (not checked in the Transparency web interface).
 - **OQ-3:** Closed, 2026-12-23 -> D-21. The score normalisation.
 - **OQ-4 (T10, real run):** How often is an hour `null`? (Whether storage series count is closed, 2026-12-23: they are excluded, D-18.)
-- **OQ-5 (T10, then the human):** Should an intensity with low `factor_coverage_pct` be `null`? The real run measures coverage.
+- **OQ-5:** Closed, 2026-12-28 -> D-25. An intensity with low `factor_coverage_pct` is not made `null`.
 - **OQ-6:** Closed, 2026-12-23. No `ops.dq_results` in this spec (deferred here by specs 002 to 004): the counts in `pipeline_runs` and the `dbt build` results are enough. Revisit with orchestration.
 - **OQ-7 (T11):** `dim_time` with local time is not requested here; T11 records it for the dashboard spec.
 

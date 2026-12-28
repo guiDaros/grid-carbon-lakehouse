@@ -1,7 +1,8 @@
 """Delta table I/O through delta-rs, the only Delta writer (ADR-0009; specs/002 design.md).
 
 This module creates a table if it is missing, appends to it, runs `MERGE` (upsert or
-insert-only), retries on a commit conflict and reads a table back.
+insert-only, optionally deleting rows the source lacks), replaces a small table whose content
+changed, retries on a commit conflict and reads a table back.
 
 Data is passed as `arro3.core` objects through the Arrow PyCapsule interface; `pyarrow` is
 not a dependency (D-34). Table URIs come from `storage.table_uri` and storage options from
@@ -25,6 +26,7 @@ from gridcarbon.storage import (
     create_table,
     delta_storage_options,
 )
+from gridcarbon.windows import TimeWindow
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _log = structlog.get_logger(__name__)
@@ -61,12 +63,25 @@ class Update:
 
 
 @dataclass(frozen=True)
+class Delete:
+    """Delete target rows that the source of a `MERGE` lacks (specs/005, D-22).
+
+    With `window`, only rows whose timestamp `column` is in `[start, end)` may be deleted, and
+    rows outside it are untouched. Without it, every unmatched target row is deleted.
+    """
+
+    column: str
+    window: TimeWindow | None = None
+
+
+@dataclass(frozen=True)
 class MergeCounts:
-    """Row counts from the delta-rs `MERGE` metrics."""
+    """Row counts of a write: the delta-rs `MERGE` metrics, or a key comparison."""
 
     source_rows: int
     inserted: int
     updated: int
+    deleted: int = 0
 
 
 def create_if_missing(
@@ -83,7 +98,22 @@ def create_if_missing(
     if not DeltaTable.is_deltatable(uri, storage_options=options):
         return create_table(uri, schema, settings, partition_by)
 
-    table = DeltaTable(uri, storage_options=options)
+    return _checked(DeltaTable(uri, storage_options=options), uri, schema, partition_by)
+
+
+def check_if_present(uri: str, schema: Schema, settings: Settings) -> None:
+    """Raise `TableMismatchError` if there is a table at `uri` that `create_if_missing` rejects.
+
+    Writes nothing: for a caller that must check several tables before it creates any.
+    """
+    options = delta_storage_options(uri, settings).get_secret_value()
+    if DeltaTable.is_deltatable(uri, storage_options=options):
+        _checked(DeltaTable(uri, storage_options=options), uri, schema, None)
+
+
+def _checked(
+    table: DeltaTable, uri: str, schema: Schema, partition_by: Sequence[str] | None
+) -> DeltaTable:
     problems = _table_problems(table, schema, list(partition_by or ()))
     if problems:
         raise TableMismatchError(f"existing table {uri} does not match: {'; '.join(problems)}")
@@ -105,13 +135,18 @@ def append(table: DeltaTable, data: Table) -> None:
 
 
 def merge(
-    table: DeltaTable, data: Table, keys: Sequence[str], update: Update | None = None
+    table: DeltaTable,
+    data: Table,
+    keys: Sequence[str],
+    update: Update | None = None,
+    delete: Delete | None = None,
 ) -> MergeCounts:
     """Merge `data` into `table` on `keys`; unmatched source rows are inserted.
 
-    Without `update` the merge is insert-only and matched rows stay as they are. The match
-    is on the version `table` has loaded. A merge that changes nothing, including one with
-    empty `data`, adds no commit.
+    Without `update` the merge is insert-only and matched rows stay as they are. With `delete`,
+    target rows that `data` lacks are deleted in the same commit. The match is on the version
+    `table` has loaded. A merge that changes nothing adds no commit; so does one with empty
+    `data` and no `delete`.
 
     Nothing is written, and an error is raised, if `data` does not have the table's exact
     schema (`SourceSchemaError`) or if `keys` cannot identify rows (`MergeKeyError`): no
@@ -131,12 +166,57 @@ def merge(
     if update is not None:
         assignments = {f"`{column}`": value for column, value in update.assignments.items()}
         merger = merger.when_matched_update(assignments, predicate=update.when)
-    metrics = merger.when_not_matched_insert_all().execute()
+    merger = merger.when_not_matched_insert_all()
+    if delete is not None:
+        merger = merger.when_not_matched_by_source_delete(_delete_predicate(delete))
+    metrics = merger.execute()
     return MergeCounts(
         source_rows=metrics["num_source_rows"],
         inserted=metrics["num_target_rows_inserted"],
         updated=metrics["num_target_rows_updated"],
+        deleted=metrics["num_target_rows_deleted"],
     )
+
+
+def replace_if_changed(table: DeltaTable, data: Table, keys: Sequence[str]) -> MergeCounts:
+    """Overwrite `table` with `data`, in one commit, only if their rows differ (ADR-0009).
+
+    For small dimension tables: both are held in memory and compared row by row, by `keys`.
+    Equal content, in any order, adds no commit. The schema rule is that of `append`, the key
+    rule that of `merge`. A timestamp column is refused (`DeltaIOError`): no dimension has one.
+    """
+    _check_source_schema(table, data)
+    _check_merge_keys(table, data, keys)
+    if any(DataType.is_timestamp(field.type) for field in _fields(data.schema)):
+        raise DeltaIOError("replace_if_changed does not compare timestamp columns")
+    names = [field.name for field in _fields(data.schema)]
+    columns = [data.column(name).to_pylist() for name in names]
+    new = {
+        tuple(row[key] for key in keys): row
+        for row in (dict(zip(names, values, strict=True)) for values in zip(*columns, strict=True))
+    }
+    old = {tuple(row[key] for key in keys): row for row in read_rows(table)}
+    counts = MergeCounts(
+        source_rows=data.num_rows,
+        inserted=len(new.keys() - old.keys()),
+        updated=sum(new[key] != old[key] for key in new.keys() & old.keys()),
+        deleted=len(old.keys() - new.keys()),
+    )
+    if counts.inserted or counts.updated or counts.deleted:
+        write_deltalake(table, data, mode="overwrite")
+    return counts
+
+
+def _delete_predicate(delete: Delete) -> str | None:
+    if delete.window is None:
+        return None
+    # As integers, so that no timestamp literal has to be parsed by DataFusion.
+    start, end = (
+        f"arrow_cast({(instant - _EPOCH) // timedelta(microseconds=1)}, "
+        "'Timestamp(Microsecond, Some(\"UTC\"))')"
+        for instant in (delete.window.start, delete.window.end)
+    )
+    return f"target.`{delete.column}` >= {start} AND target.`{delete.column}` < {end}"
 
 
 def any_distinct(*columns: str) -> str:

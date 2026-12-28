@@ -85,6 +85,6 @@ As of 2026-12-17, after PR2 (merged in `5cf3a86`). "Done" means the test or manu
 Totals: 40 criteria: 40 fully proven by tests or manually done (AC-27 and AC-28 are the manual ones). None is pending and no partial criterion is left.
 
 ## Done when
-- [ ] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks
-- [ ] `ruff`, `mypy --strict`, `pytest` (unit and integration) and gitleaks green
-- [ ] Docs/README/CLAUDE.md commands updated if behaviour changed
+- [x] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks — All 40 ticked there; status table above.
+- [x] `ruff`, `mypy --strict`, `pytest` (unit and integration) and gitleaks green — 2026-12-28: `ruff`, `mypy`, unit and integration green locally; CI green on `main` (gitleaks included), confirmed by the human.
+- [x] Docs/README/CLAUDE.md commands updated if behaviour changed — `CLAUDE.md` "Commands"; README, "ENTSO-E ingestion".
