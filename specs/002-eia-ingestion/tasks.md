@@ -31,6 +31,6 @@
 **Checkpoint:** if T6 is not merged by day 6, re-plan.
 
 ## Done when
-- [ ] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks
-- [ ] `ruff`, `mypy --strict`, `pytest` (unit and integration) and gitleaks green
-- [ ] Docs/README/CLAUDE.md commands updated if behaviour changed
+- [x] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks — All ticked there.
+- [x] `ruff`, `mypy --strict`, `pytest` (unit and integration) and gitleaks green — 2026-12-28: `ruff`, `mypy`, unit and integration green locally; CI green on `main` (gitleaks included), confirmed by the human.
+- [x] Docs/README/CLAUDE.md commands updated if behaviour changed — `CLAUDE.md` "Commands"; README, "EIA ingestion".

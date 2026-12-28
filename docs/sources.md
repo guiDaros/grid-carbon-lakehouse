@@ -351,3 +351,95 @@ started empty, no `.env`. 4 runs, 5 requests each (20 in all).
 - 👁 In the recorded `A44` response for delivery day 2025-09-30 (`mtu_change_candidate_day_ahead_price_de_lu`; sequence and resolution are not changed by the sanitizer), sequence **1** is `PT60M` and sequence 2 is `PT15M`. From delivery day 2025-10-01 both are `PT15M`.
 - 📄 SDAC moved to a 15-minute market time unit for delivery day 2025-10-01 ([SDAC/MCSC, 2025-09-12](https://eepublicdownloads.blob.core.windows.net/public-cdn-container/clean-documents/Network%20codes%20documents/NC%20CACM/SDAC%202025/SDAC-MCSC%20Confirms%20the%20Go-Live%20of%2015-Minute%20MTU%20in%20SDAC%20on%2030%20September.pdf)). Inference: sequence 1, hourly until then, is SDAC.
 - Secondary: the `entsoe-py` maintainer states that sequence 1 is the SDAC market ([issue 521](https://github.com/fboerman/entsoe-py/issues/521)).
+
+## Gold real run (spec 005)
+
+👁 2026-12-28, about 15:42Z, Windows 11, code of spec 005 PR3 (working tree on top of `08b440f`,
+not yet committed), local lake in a new folder outside the repo, started empty, run from that folder
+(so no `.env` was read; keys from the environment). Neither key appears in any log of the run.
+
+**Commands**, each ingest with `--start 2026-12-25T00:00Z --end 2026-12-26T00:00Z`:
+
+| Command | Exit | Duration |
+|---|---|---|
+| `ingest eia` | 0 | 10.2 s |
+| `ingest entsoe` | 0 | 142.9 s |
+| `ingest openmeteo` | 0 | 9.4 s |
+| `publish gold` | 0 | 9.1 s |
+| `publish gold` again | 0 | 8.8 s |
+
+A backfill also re-pulls the 72 hours before its window (002 D-17), so each ingest covered
+`12-22T00` to `12-26T00`, four days, not one. Day-ahead prices cover `12-21T23` to `12-26T22`.
+Nothing was quarantined.
+
+**Gold rows** (zone-hours, and generation rows):
+
+| Table | CISO | ERCO | DE-LU | FR | ES | All |
+|---|---|---|---|---|---|---|
+| `fct_zone_hourly` | 96 | 96 | 120 | 120 | 120 | 552 |
+| `fct_generation_hourly` | 864 | 768 | 1344 | 1056 | 1728 | 5760 |
+| `dim_zone` | 1 | 1 | 1 | 1 | 1 | 5 |
+
+`dim_energy_source`: 19 rows.
+
+**Rerun:** the second publish inserted, updated and deleted 0 rows in every table; all four stayed at
+Delta version 1. It added no commit.
+
+**Null hours (OQ-4).**
+- Incomplete hours counted in `ops.pipeline_runs` (D-18): **0 in every zone**.
+- The requested day, `12-25`: 24 rows per zone, all with generation.
+- Hours with `null` generation all the same: none for CISO and ERCO; 24 of 120 (20%) for each EU
+  zone. They are hours with a day-ahead price only (`12-21T23`, and 23 hours of `12-26`), in a UTC
+  day with no generation series, which D-18 does not count.
+
+| Null share, % of zone-hours | CISO | ERCO | DE-LU | FR | ES |
+|---|---|---|---|---|---|
+| generation, intensity, renewable share, coverage | 0 | 0 | 20 | 20 | 20 |
+| demand | 0 | 0 | 20 | 20 | 20 |
+| price | 100 | 100 | 0 | 0 | 0 |
+| weather | 0 | 0 | 20 | 20 | 20 |
+| score | 24 | 24 | 39.2 | 39.2 | 39.2 |
+
+The score is `null` for the first 23 hours of a lake (fewer than 24 values), and for EU also without
+generation. Weather is `null` where none was ingested (outside the backfill), not because of D-23.
+
+This answers OQ-4 for this run only: one run, data 3 to 6 days old. It says nothing about the most
+recent hours, where publication lag is what would make hours `null`.
+
+**Factor coverage (OQ-5)**, `factor_coverage_pct`, over the 96 hours of each zone with a value. US
+zones only: coverage of the EU zones derives from ENTSO-E values, which are not published here
+(003 D-27). Their counts and null shares are in the tables above.
+
+| | CISO | ERCO |
+|---|---|---|
+| minimum | 72.02 | 99.99 |
+| median | 93.56 | 100.00 |
+| maximum | 100.00 | 100.00 |
+| hours below 99 | 60 | 0 |
+| hours below 90 | 39 | 0 |
+
+Decided 2026-12-28 (spec 005 D-25): the intensity is kept and the coverage published, with no
+threshold.
+
+- CISO's low hours are those with a large `other` (EIA `OTH`) value, up to 6651 MWh and above 0 in
+  61 of 96 hours. Coverage is lowest from 00 to 06 UTC (late afternoon and evening Pacific) and 100%
+  from 16 to 23 UTC. That fits battery discharge reported as `OTH`, as CISO is listed as not yet
+  reporting the new storage sources. **This is an inference, not verified.** If true, D-14 does not
+  take that discharge out of CISO's total.
+
+**Ranges** (EIA and Open-Meteo derived; ENTSO-E derived values are not published here, 003 D-27):
+
+| | CISO | ERCO |
+|---|---|---|
+| generation, MWh | 16230 to 29988 | 44603 to 65319 |
+| demand, MWh | 21672 to 30761 | 43957 to 63819 |
+| carbon intensity, g/kWh | 101.1 to 332.6 | 145.3 to 456.7 |
+| renewable share, % | 18.0 to 77.1 | 9.5 to 70.3 |
+
+| Weather | CISO | ERCO | DE-LU | FR | ES |
+|---|---|---|---|---|---|
+| `temperature_2m` | -2.2 to 16.3 | -1.9 to 21.2 | 2.4 to 10.5 | 3.7 to 10.3 | 0.8 to 13.7 |
+| `wind_speed_10m` | 0.4 to 2.7 | 0.5 to 8.0 | 0.1 to 4.6 | 1.2 to 5.6 | 0.4 to 6.2 |
+| `wind_speed_100m` | 0.1 to 5.5 | 1.3 to 14.3 | 0.3 to 10.4 | 1.7 to 11.0 | 0.1 to 13.0 |
+| `shortwave_radiation` | 0 to 556 | 0 to 637 | 0 to 183 | 0 to 240.8 | 0 to 451 |
+| `cloud_cover` | 0 to 100 | 0 to 100 | 39 to 100 | 4 to 100 | 0 to 100 |

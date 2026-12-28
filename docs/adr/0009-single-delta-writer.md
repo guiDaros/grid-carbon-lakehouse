@@ -9,7 +9,7 @@ dbt-duckdb is our modelling tool. DuckDB's `delta` extension can now write to De
 ## Decision
 - **All Delta writes** (bronze, silver, gold, ops) go through **delta-rs**.
 - **dbt-duckdb** reads silver via `delta_scan`, builds and tests gold models inside DuckDB (with model contracts).
-- **`gridcarbon publish gold`** writes the tested gold relations to Delta with delta-rs (`MERGE` for incremental facts, overwrite for small dimensions).
+- **`gridcarbon publish gold`** writes the tested gold relations to Delta with delta-rs (`MERGE` for incremental facts, overwrite for small dimensions). Spec 005: the fact `MERGE` also deletes the rows of the published window that the build lacks, and a dimension is overwritten only when its content changed.
 - Publishing happens only after `dbt build` succeeds → failed tests block bad data from reaching gold.
 
 ## Alternatives considered

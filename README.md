@@ -73,18 +73,44 @@ Known limitations:
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), used here non-commercially. Changes: silver holds values converted to typed rows, with radiation moved to the start of the hour it covers. Anything that displays this data must show the link. The responses in `tests/fixtures/openmeteo/` are committed as received.
 
-## Gold build
+## Gold: build and publish
+The dbt project in `dbt/` builds hourly gold models from silver, and `publish gold` writes them to Delta ([spec 005](specs/005-gold/requirements.md)). All six silver tables of the three sources must exist. Set `GRIDCARBON_STORAGE_URI`, then, from the repository root (or set `GRIDCARBON_DBT_PROJECT_DIR`):
 
-The dbt project in `dbt/` builds the hourly gold models from silver (spec 005). Publishing them
-to Delta is not implemented yet. To build from the recorded fixtures, with no API call:
+```bash
+uv run gridcarbon publish gold   # every hour
+# only the hours of [start, end): UTC, exact hours, both flags or neither
+uv run gridcarbon publish gold --start 2026-01-01T00:00Z --end 2026-01-02T00:00Z
+```
+
+`publish gold` runs `dbt build` into a temporary database and writes nothing unless every model and test passes. It always builds from all of silver; `--start` / `--end` only choose the hours written. Inside them gold ends up exactly as built: rows the build no longer has are deleted, and unchanged rows are not rewritten, so publishing unchanged silver adds no commit. Each run has a row in `ops.pipeline_runs`, with rows inserted, updated and deleted per table and the incomplete hours per zone. Exit codes are those of the ingest commands (0, 1, 2 for a usage error, 130).
+
+| Table under `gold/` | One row per | Content |
+|---|---|---|
+| `fct_zone_hourly` | zone, hour | generation, carbon intensity, renewable share, factor coverage, demand, day-ahead price (EU), weather, `clean_cheap_window_score` and its basis |
+| `fct_generation_hourly` | zone, hour, energy source | generation (storage kept for explanation, part of no total) |
+| `dim_zone` | zone | region, source system, price sequence |
+| `dim_energy_source` | energy source | emission factor with its reference, renewable and storage flags |
+
+To build from the recorded fixtures, with no API call:
 
 ```bash
 uv run python tests/tools/make_silver_lake.py data/fixture-lake data/fixture-gold
 ```
 
-The result is `data/fixture-gold/gold.duckdb`. The first run on a machine downloads the DuckDB
-`delta` extension (and `azure` for an `az://` lake) into `~/.duckdb/extensions/`; later runs need
-no network. US and EU `clean_cheap_window_score` values are not comparable.
+The first run on a machine downloads the DuckDB `delta` extension (and `azure` for an `az://` lake) into `~/.duckdb/extensions/`; later runs need no network.
+
+Known limitations:
+- **US and EU `clean_cheap_window_score` values are not comparable:** US uses carbon only, EU carbon and price. A score is a rank within one zone over its trailing 30 days, so it does not compare zones either.
+- Carbon intensity is production-based: it says nothing about imported electricity. Factors are global lifecycle medians.
+- Some codes have no factor; intensity covers the rest, and `factor_coverage_pct` says how much that is. CISO's coverage fell to 72% in some hours of the real run.
+- CISO factor coverage drops in evening hours because of large OTH generation; whether OTH is battery discharge is not verified.
+- Storage discharge is left out. An hour missing any expected series has no generation, intensity or share; nothing is imputed.
+- A source with no data for a zone during a whole UTC day is not detected, and those hours are not counted as incomplete.
+- Recent US fuel data lags by about a day, so recent hours can have demand and no intensity.
+- Weather for a past hour can still be a forecast value, if no run re-pulled that hour after it passed.
+- Delta has no transaction over several tables: a failure while writing can leave some gold tables newer than others. Rerun the command.
+- Every publish rebuilds from all of silver; time and memory grow with history (not measured beyond a few days).
+- Gold stays on your machine: publication and licences are not decided. Run one publish at a time.
 
 ## Future
 Ideas deliberately left out of scope are listed here.

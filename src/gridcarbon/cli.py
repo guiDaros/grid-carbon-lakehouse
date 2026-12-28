@@ -14,6 +14,8 @@ import typer
 
 from gridcarbon import __version__
 from gridcarbon.config import ConfigError, Settings, load_settings
+from gridcarbon.gold.publish import error_fields as publish_error_fields
+from gridcarbon.gold.publish import publish_gold
 from gridcarbon.logging import configure_logging, run_context
 from gridcarbon.sources import credentials
 from gridcarbon.sources.eia.ingest import error_fields, run_ingest
@@ -31,6 +33,8 @@ app = typer.Typer(
 )
 ingest_app = typer.Typer(help="Ingest one source into bronze and silver.", no_args_is_help=True)
 app.add_typer(ingest_app, name="ingest")
+publish_app = typer.Typer(help="Publish computed tables.", no_args_is_help=True)
+app.add_typer(publish_app, name="publish")
 
 
 @dataclass(frozen=True)
@@ -128,7 +132,8 @@ EndOption = Annotated[
 ]
 
 
-def _run_ingest_command(
+def _run_command(
+    name: str,
     source: str,
     start: str | None,
     end: str | None,
@@ -148,11 +153,11 @@ def _run_ingest_command(
     except SystemExit:
         raise
     except KeyboardInterrupt:
-        log.error(f"ingest {source} interrupted", source=source)
+        log.error(f"{name} interrupted", source=source)
         raise typer.Exit(code=130) from None
     except BaseException as error:
         # E.g. a pyo3 `PanicException`.
-        log.error(f"ingest {source} failed", source=source, **fields(error))
+        log.error(f"{name} failed", source=source, **fields(error))
         raise typer.Exit(code=1) from None
 
 
@@ -163,7 +168,8 @@ def ingest_eia(ctx: typer.Context, start: StartOption = None, end: EndOption = N
     Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
     """
     state = _state(ctx)
-    _run_ingest_command(
+    _run_command(
+        "ingest eia",
         "eia",
         start,
         end,
@@ -186,7 +192,8 @@ def ingest_entsoe(ctx: typer.Context, start: StartOption = None, end: EndOption 
     Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
     """
     state = _state(ctx)
-    _run_ingest_command(
+    _run_command(
+        "ingest entsoe",
         "entsoe",
         start,
         end,
@@ -210,7 +217,8 @@ def ingest_openmeteo(ctx: typer.Context, start: StartOption = None, end: EndOpti
     Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
     """
     state = _state(ctx)
-    _run_ingest_command(
+    _run_command(
+        "ingest openmeteo",
         "openmeteo",
         start,
         end,
@@ -222,3 +230,33 @@ def ingest_openmeteo(ctx: typer.Context, start: StartOption = None, end: EndOpti
         ),
         openmeteo_error_fields,
     )
+
+
+@publish_app.command("gold")
+def publish_gold_command(
+    ctx: typer.Context, start: StartOption = None, end: EndOption = None
+) -> None:
+    """Build the gold tables with dbt and publish them: every hour, or --start and --end.
+
+    Nothing is written to gold unless `dbt build` succeeds. --start and --end select the hours
+    published; the build always reads all of silver.
+    Exits 0 on success, 1 on any failure, 130 if interrupted and 2 on a usage error.
+    """
+    state = _state(ctx)
+
+    def publish(requested: TimeWindow | None) -> None:
+        if requested is not None:
+            # Held until the command ends, so that its failure line carries the window too.
+            ctx.with_resource(
+                run_context(
+                    run_id=state.run_id, window_start=requested.start, window_end=requested.end
+                )
+            )
+        publish_gold(
+            state.settings.require_storage_uri(),
+            state.settings,
+            run_id=state.run_id,
+            requested=requested,
+        )
+
+    _run_command("publish gold", "gold", start, end, publish, publish_error_fields)

@@ -52,3 +52,15 @@ A backfill with a pair that still has no data succeeds, writes nothing and notes
 - **The audited coverage override**, listed under "Future" in the README. It does not exist yet; until it does, a pair stuck on a gap this long stays stuck, and the regular run fails for all nine pairs.
 
 The data after the gap is not lost: a backfill of a window after the gap writes bronze and silver for it, and leaves the watermark where it is (the chunk is disjoint; a warning logs both values).
+
+## Gold: `publish gold` failed
+
+`ops.pipeline_runs` has the failed row; the log line `publish gold failed` names the error.
+
+| `error_type` | What was written | What to do |
+|---|---|---|
+| `MissingSilverTableError` | nothing | Ingest the named source (a backfill creates its tables) |
+| `DbtBuildError` | nothing | The log names the failed models and tests, and any unmapped code. A new code needs a row in `dbt/seeds/source_codes.csv` (and a spec change) |
+| `GoldSchemaError` | nothing | A model and `gridcarbon.gold.schemas` disagree: a code defect |
+| `TableMismatchError` | nothing | A gold table on disk has another schema. Gold is derived from silver: delete that table's directory under `gold/` and publish **without** `--start` / `--end` |
+| anything else | possibly some tables | There is no transaction over tables. Run the same command again |

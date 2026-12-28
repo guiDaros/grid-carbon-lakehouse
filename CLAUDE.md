@@ -77,6 +77,11 @@ uv run gridcarbon ingest openmeteo --start 2026-12-01T00:00Z --end 2026-12-02T00
 # dbt build on a lake ingested from the recorded fixtures (no API call). The first run downloads
 # DuckDB extensions into ~/.duckdb/extensions/; later runs work offline
 uv run python tests/tools/make_silver_lake.py data/fixture-lake data/fixture-gold
+# build gold with dbt and publish it to Delta (needs GRIDCARBON_STORAGE_URI and all six silver
+# tables; run from the repo root, or set GRIDCARBON_DBT_PROJECT_DIR); exit 1 on failure
+uv run gridcarbon publish gold
+# only the hours of [start, end): both flags or neither; UTC, exact hours. The build reads all of silver
+uv run gridcarbon publish gold --start 2026-01-01T00:00Z --end 2026-01-02T00:00Z
 uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```
 

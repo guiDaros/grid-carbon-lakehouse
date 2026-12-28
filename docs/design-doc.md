@@ -25,7 +25,7 @@ Root = `GRIDCARBON_STORAGE_URI` (local path or `az://<container>/<prefix>`). Tab
 ├── silver/<source>/<dataset>/        # typed, UTC, deduplicated, MERGE on natural key
 │     e.g. silver/eia/region_hourly/, silver/entsoe/generation_by_type/
 ├── gold/<model>/                     # published dbt models
-│     e.g. gold/fct_generation_hourly/, gold/dim_region/
+│     fct_zone_hourly/, fct_generation_hourly/, dim_zone/, dim_energy_source/
 ├── quarantine/<source>/<dataset>/    # records that failed validation
 └── ops/
       ├── pipeline_runs/
@@ -36,6 +36,15 @@ Root = `GRIDCARBON_STORAGE_URI` (local path or `az://<container>/<prefix>`). Tab
 Naming: `snake_case`; `<source>` ∈ {`eia`, `entsoe`, `openmeteo`}. Partitioning decided per table in its spec (default: none until volume justifies it).
 
 Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly` in silver (bronze `region_data_pages` and others, per spec 002); `entsoe` has `actual_load`, `generation_by_type` and `day_ahead_price` in bronze, silver and quarantine (spec 003); `openmeteo` has `weather_hourly` (bronze `weather_hourly_pages`; spec 004).
+
+**Gold** (spec 005; columns in `specs/005-gold/design.md`). `gridcarbon publish gold` checks the silver tables, runs `dbt build` into a temporary DuckDB database, conforms each result to its Delta schema, checks every existing gold table and only then writes with delta-rs. Facts are written with `MERGE`, deleting the rows of the published window that the build lacks; dimensions are overwritten only when their content changed. Unchanged silver adds no commit. There is no transaction over the four tables: a rerun converges. Gold can be dropped and rebuilt from silver.
+
+| Table | Key | Content |
+|---|---|---|
+| `fct_zone_hourly` | `zone`, `hour_utc` | generation, intensity, renewable share, factor coverage, demand, price (EU), weather, score |
+| `fct_generation_hourly` | `zone`, `hour_utc`, `energy_source` | generation per energy source |
+| `dim_zone` | `zone` | region, source system, price sequence |
+| `dim_energy_source` | `energy_source` | emission factor and reference, renewable and storage flags |
 
 ## 5. Time semantics
 - All stored timestamps are UTC, timezone-aware.
@@ -50,4 +59,8 @@ Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly`
 
 ## 6. Open items
 - Spike results (spec 001) may amend storage access (ADR-0009/0011).
-- Data model detail → spec 004 (dbt).
+- Data model detail: `specs/005-gold/`.
+- Publication of gold and the licence questions (ENTSO-E re-use, Open-Meteo CC BY): with the dashboard spec (005 D-12).
+- `dim_time` with local time: not built. To be requested by the dashboard spec (005 OQ-7).
+- Low `factor_coverage_pct`: the intensity is kept and the coverage published, with no threshold for now (005 D-25).
+- A full build of all of silver per publish: revisit at the backfill of history.

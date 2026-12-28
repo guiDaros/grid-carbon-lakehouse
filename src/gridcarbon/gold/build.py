@@ -117,7 +117,11 @@ def run_dbt(
     ]
     with _database_variable(database.resolve()):
         try:
-            return _summarise(dbtRunner().invoke(arguments))
+            result = dbtRunner().invoke(arguments)
+            # dbt returns an interrupt instead of raising it.
+            if isinstance(result.exception, KeyboardInterrupt):
+                raise KeyboardInterrupt
+            return _summarise(result)
         finally:
             # dbt-duckdb keeps the database open after `invoke` returns; on Windows the file
             # then cannot be read (spike 005, F-6).

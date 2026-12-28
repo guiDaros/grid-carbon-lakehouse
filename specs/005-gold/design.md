@@ -19,7 +19,7 @@
 | `src/gridcarbon/gold/schemas.py` | Delta schema and key of each gold table | 3 |
 | `src/gridcarbon/gold/publish.py` | Conform, compare, write, count | 3 |
 | `src/gridcarbon/delta_io.py` | `merge` gains delete-in-window; `replace_if_changed` for dimensions | 3 |
-| `src/gridcarbon/ops.py` | `StreamCounts` gains `deleted` and `null_hours` (zone -> count), left out of the JSON when empty | 3 |
+| `src/gridcarbon/ops.py` | `StreamCounts` gains `deleted` and `null_hours` (zone -> count), left out of the JSON when not set (`deleted`: `None`, so that gold writes 0) and when empty (`null_hours`) | 3 |
 | `src/gridcarbon/cli.py` | `publish gold [--start] [--end]` | 3 |
 
 The silver locations reach dbt as vars built by `storage.table_uri` and `duckdb_location`, so dbt holds no path (CLAUDE.md, "Storage is a URI"). The dbt project directory is `./dbt`, overridden by `GRIDCARBON_DBT_PROJECT_DIR`. No new dependency beyond D-8.
@@ -108,7 +108,7 @@ CLI: run_id, settings, window
          3. for every model: read (PyCapsule → arro3), filter to the window,
             compare names, order and types with the Delta schema, check NN columns
                                                        ──differs──> failed, nothing written
-         4. open or create every gold table (mismatch ──> failed, nothing written)
+         4. check every existing gold table, then create the missing ones (mismatch ──> failed)
          5. dimensions, then facts
          └─ pipeline_runs: succeeded | failed
 ```

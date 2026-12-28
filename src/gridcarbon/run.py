@@ -137,7 +137,7 @@ def run_pipeline[P: Planned, Q: Position](
         except SystemExit:
             raise
         except BaseException as error:
-            _record_failure(
+            record_failure(
                 root, settings, run, RunError.from_exception(error), now(), record_run, log
             )
             log.error("ingest run failed", mode=mode.value, **error_fields(error))
@@ -198,7 +198,7 @@ def _run_planned[P: Planned, Q: Position](
         raise
     except BaseException as error:
         position = state.position
-        _record_failure(
+        record_failure(
             root,
             settings,
             replace(run, route_counts=state.counts),
@@ -264,7 +264,7 @@ def note_empty_pairs(
         log.warning(message, dataset=stream.route, zone=respondent)
 
 
-def _record_failure(
+def record_failure(
     root: str,
     settings: Settings,
     run: PipelineRun,
