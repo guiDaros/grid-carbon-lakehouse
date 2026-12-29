@@ -1,5 +1,7 @@
 # 006 — Orchestration: Requirements
 
+**Status:** Done (2026-12-29). All acceptance criteria met; CI has not run. Follow-ups that do not block it: OQ-1, OQ-2, OQ-6, OQ-7, OQ-9, OQ-11.
+
 ## 1. Goal and scope
 
 Run the pipeline every hour without anyone watching it: one command that ingests the three sources and publishes gold, safe against overlap and against killed processes, and able to say which series have stopped arriving. Production scheduling is Azure Container Apps Jobs, without Airflow (ADR-0003), so every behaviour is a `gridcarbon` command; Airflow and the cloud cron only call them.
@@ -27,7 +29,7 @@ Run the pipeline every hour without anyone watching it: one command that ingests
 
 ## 2. Decisions
 
-"Human, 2026-12-28" was stated by the human, in the request for this spec or for PR2. "Proposed" was drafted by Claude Code and is not confirmed.
+"Human, 2026-12-28" was stated by the human, in the request for this spec, for PR2 or for PR3; "Human, 2026-12-29" when closing PR3. "Proposed" was drafted by Claude Code and is not confirmed.
 
 | # | Topic | Decision | Basis |
 |---|---|---|---|
@@ -57,6 +59,25 @@ Run the pipeline every hour without anyone watching it: one command that ingests
 | D-24 | Delivery failures | Retries as in the source transport (429 and 5xx, connection errors, 5 attempts, `Retry-After` capped at 60 s). No redirects. A failure is logged and stored in `send_error`, the message is tried again by the next run, and it never changes the outcome of a command (except `send-test-alert`, which exits 1). After one failure the rest of that run's messages are left for the next. Delivery is at least once. | Retry on 429/5xx, not failing the step, record: human. Rest: Proposed |
 | D-25 | Who alerts | `run hourly` (all kinds) and `ops reap-stale-runs` (abandoned). Ingest, publish and `check-freshness` by hand do not. A run stopped by an interrupt or a lost lock sends nothing; the next one does. | Proposed |
 | D-26 | Lock ADR | The lock is recorded in ADR-0014. | Human, 2026-12-28 |
+| D-27 | Writing without the lock | A refused `run hourly` writes its contention count to `ops/alerts` without the lock (D-22). It is a `MERGE` of one key; a write conflict that outlasts the retries is dropped and logged; the exit code stays 3; the worst case is a duplicate message. Noted in ADR-0014. | Human, 2026-12-28 |
+| D-28 | Abandoned runs (amends D-23) | One message per reaped parent run, ending `+N child runs`. The children of a reaped parent send no message of their own. A reaped run whose parent was not reaped still sends one. | Human, 2026-12-28 |
+| D-29 | Grouped freshness messages (amends D-19) | The series that are alerted in one run go out as **one** message listing them, and the series resolved in that run as one other. De-duplication state stays per series. A message holds at most 2000 characters (Discord's limit) and ends `+N more` when series do not fit; those count as told. The 24 h repeats ("still open") are grouped the same way. | Human, 2026-12-28; the repeats: D-43 |
+| D-30 | Interchange SLA (keeps D-16) | Stays at 60 h, **Proposed**. Risk: the series may cross 60 h and come back every day, so it alerts and resolves daily. Watched in the first week of real runs. | Human, 2026-12-28 |
+| D-31 | Silent scheduler (OQ-9) | Deferred to the Azure spec: an Azure Monitor alert on failed or missing Container Apps Job executions. | Human, 2026-12-28 |
+| D-32 | Airflow image | The official `apache/airflow:slim-3.4.1-python3.12`, pinned by tag and digest, its own packages installed with the release's constraints file. No new package in `uv.lock`. | Image and constraints: human. 3.4.1 (latest stable on 2026-12-28) and slim: Proposed |
+| D-33 | Two environments | `gridcarbon` is installed in its own virtual environment in that image (`/opt/gridcarbon`), built from the repository with `uv sync --locked --no-dev`. Airflow and `gridcarbon` share no package. | Human, 2026-12-28 |
+| D-34 | Local Airflow | `airflow standalone` with SQLite, SimpleAuthManager with every user an admin (no password generated or shown), UI on `127.0.0.1:8080` only. Local use only. | Human, 2026-12-28 |
+| D-35 | The DAG | `gridcarbon_hourly`: hourly at minute **17**, `catchup=False`, `max_active_runs=1`, `retries=0`, `execution_timeout` **50 min**, one `BashOperator` running `gridcarbon run hourly`, `skip_on_exit_code=[3]`. Paused when first loaded. | Human, 2026-12-28; minute, timeout and paused: Proposed |
+| D-36 | Exit codes in the DAG | 0 succeeds, 3 (lock held) skips the task, everything else fails it. Exit 4 cannot come out of `run hourly`: only `ops check-freshness` returns it, so a stale series never fails the DAG. | Exit 3 and "other non-zero fails": human. Exit 4: Proposed |
+| D-37 | Demo storage | An `az://` lake on Azurite, so the demo takes the blob lease as production does. Azurite's data is in a named volume; no Delta table is on a host bind mount. | Azurite, no bind mount: human. Named volume: Proposed |
+| D-38 | `make up` / `down` / `demo` | Each calls `scripts/local_airflow.py`, which also runs without `make`. Compose is always given an empty env file, so it never reads `.env`; keys reach the container from the shell. | No `.env`: human. Script: Proposed |
+| D-39 | Demo steps | Up; backfill each source over the **72 h** that end at the current hour; trigger the DAG once; wait; `check-freshness`; gold row counts per table and zone. Non-zero exit if a step or the run fails, or the task is skipped. A `not fresh` result (exit 4) is printed and does not fail the demo. The demo sends no alerts and pauses the DAG when it ends. | Steps: human. Window, exit-4 rule, pause: Proposed |
+| D-40 | ENTSO-E 599 (OQ-10) | ENTSO-E retries HTTP **599** like the other retryable statuses: same backoff, 5 attempts, `Retry-After` capped at 60 s. ENTSO-E only; the other sources are unchanged. Noted in spec 003, NFR-2. | Human, 2026-12-29 |
+| D-41 | DuckDB extensions | Downloaded at `docker build` into the image, for the DuckDB version of `uv.lock`; no volume, nothing downloaded by a run. `delta`, `azure` and `icu` (`design.md`, "Local Airflow"). | Human, 2026-12-29; the list: found by the offline run |
+| D-42 | Freshness check (amends D-19) | `run hourly` **always** checks freshness at its end, logs each series (status, lag, limit) and records it in `ops/alerts`. The webhook only decides whether a message is sent. Stale data never changes the exit code. | Human, 2026-12-29. Reading "records it as now" as: `ops/alerts` is written without a webhook too: Proposed |
+| D-43 | Grouped repeats | The 24 h "still open" messages are grouped as in D-29: accepted. | Human, 2026-12-29 |
+| D-44 | AC-23 | Met: the human confirms that the test message arrived in the Discord channel on 2026-12-28 22:28 (UTC-3), run id `c156f9cc4c514e9dbeab5b0c605bb709`. | Human, 2026-12-29 |
+| D-45 | `clean` | `make clean` (and `scripts/local_airflow.py clean`) runs `down` and removes the demo's volumes. `AZURITE_BLOB_STORAGE_URL` is for local Azurite only; ADLS does not use it (runbook). | Human, 2026-12-29 |
 
 ## 3. Functional requirements
 
@@ -73,10 +94,11 @@ PR2:
 - FR-8: `ops/alerts` shall de-duplicate as in D-20 and D-21.
 - FR-9: The webhook URL (`GRIDCARBON_ALERT_WEBHOOK_URL`) is a secret: no log line, error or row holds it or its token, every response is searched for both (raw, URL-encoded, base64), and redirects are not followed.
 
-PR3 (detailed before it starts, OQ-5):
-- FR-10: Airflow 3 shall run locally in its own image; `apache-airflow` shall not be a dependency of `gridcarbon`.
-- FR-11: One hourly DAG with `max_active_runs=1` shall call the CLI and hold no logic.
-- FR-12: `make up` and `make demo` shall start it and show a run.
+PR3:
+- FR-10: Airflow 3 shall run locally in its own image (D-32 to D-34); `apache-airflow` shall not be a dependency of `gridcarbon`.
+- FR-11: One hourly DAG shall follow D-35 and D-36, call the CLI and hold no logic.
+- FR-12: `make up`, `make down` and `make demo` shall follow D-37 to D-39, and work without `make` too.
+- FR-13: D-40 to D-42 and D-45 shall hold.
 
 ## 4. Non-functional requirements
 
@@ -103,26 +125,34 @@ PR3 (detailed before it starts, OQ-5):
 - [x] AC-12 (FR-6, D-11, D-13): Given forecasts, null values or stored weather forecasts, then they do not make a series fresh.
 - [x] AC-13 (FR-6): Given a series without data, then it is reported; the check adds no commit.
 - [x] AC-14 (FR-6): Given the check, then JSON on stdout and exit 0, 4 or 1.
-- [ ] AC-15 (FR-7, FR-8, PR2): Given the same failure twice, then one alert.
-- [ ] AC-16 (FR-9, PR2): Given any alert path, then the webhook URL is in no log, table or error.
-- [ ] AC-17 (FR-10, FR-11, PR3): Given the DAG, then it imports, calls only the CLI and allows one active run.
-- [ ] AC-18 (FR-12, PR3): Given `make demo`, then a run succeeds and is recorded (manual check).
-- [ ] AC-19 (FR-8, D-20, D-21, PR2): Given an open alert, then nothing is sent or committed until 24 h have passed; given that it clears, then one "resolved" message.
-- [ ] AC-20 (FR-7, D-19, D-22, D-23, PR2): Given each alert kind, then it is sent; contention at the third refusal and not before.
-- [ ] AC-21 (FR-7, D-24, PR2): Given 429 then success, or a webhook that stays down, then the message is retried or recorded, and the command's outcome is unchanged.
-- [ ] AC-22 (FR-7, D-19, PR2): Given no webhook URL, then one warning, no state and no failure.
-- [ ] AC-23 (FR-7, PR2): Given `ops send-test-alert` against the real webhook, then it exits 0 (manual check).
+- [x] AC-15 (FR-7, FR-8, PR2): Given the same failure twice, then one alert.
+- [x] AC-16 (FR-9, PR2): Given any alert path, then the webhook URL is in no log, table or error.
+- [x] AC-17 (FR-10, FR-11, PR3): Given the DAG, then it imports, calls only the CLI and allows one active run.
+- [x] AC-18 (FR-12, PR3): Given `make demo`, then a run succeeds and is recorded (manual check).
+- [x] AC-24 (FR-7, D-28, D-29, PR3): Given a reaped parent with reaped children, then one message with their count; given several series that become not fresh or recover in one run, then one message each way, at most 2000 characters.
+- [x] AC-25 (FR-11, D-35, D-36, PR3): Given the DAG file, then its schedule, catchup, active runs, retries, timeout, command and skip code are those of D-35, and it imports in the image.
+- [x] AC-19 (FR-8, D-20, D-21, PR2): Given an open alert, then nothing is sent or committed until 24 h have passed; given that it clears, then one "resolved" message.
+- [x] AC-20 (FR-7, D-19, D-22, D-23, PR2): Given each alert kind, then it is sent; contention at the third refusal and not before.
+- [x] AC-21 (FR-7, D-24, PR2): Given 429 then success, or a webhook that stays down, then the message is retried or recorded, and the command's outcome is unchanged.
+- [x] AC-22 (FR-7, D-19, PR2): Given no webhook URL, then one warning, no message and no failure; the only state is that of the freshness check (amended 2026-12-29, D-42).
+- [x] AC-23 (FR-7, PR2): Given `ops send-test-alert` against the real webhook, then it exits 0 and the message arrives (manual check, D-44).
+- [x] AC-26 (FR-13, D-40, PR3): Given 599 then 200 from ENTSO-E, then the request succeeds; given 599 five times, it fails; other sources do not retry 599.
+- [x] AC-27 (FR-13, D-42, PR3): Given `run hourly` with a stale series, with and without a webhook URL, then each series is logged and recorded, a message is sent only with the URL, and the exit code does not change.
+- [x] AC-28 (FR-13, D-41, PR3): Given the image built without cache, then `publish gold` succeeds with no volume and no internet (manual check).
+- [x] AC-29 (FR-13, D-45, PR3): Given `clean`, then Compose is asked to stop and remove the volumes; `down` keeps them.
 
 ## 6. Open questions
 
 - **OQ-1 (002 OQ-20: a re-pull window per route?): still open.** The SLAs do not answer it: there is one lag observation per EIA route. The trigger is now the interchange SLA of 60 h (D-16): an alert on it means data is 12 h from leaving the 72 h re-pull, and a window per route must then be decided. Observed about 2.2 days (52 to 54 h).
-- **OQ-2:** Are the SLAs right? They rest on one observation per source (`docs/sources.md`), none over a weekend. To confirm with the lags `check-freshness` reports once runs are scheduled. Interchange is the closest to its limit: if it is published once a day, as fuel types seem to be, its lag swings within the day and may cross 60 h daily (not measured).
+- **OQ-2:** (interchange: D-30) Are the SLAs right? They rest on one or two observations per source (`docs/sources.md`), none over a weekend. To confirm with the lags `check-freshness` reports once runs are scheduled. Interchange is the closest to its limit: if it is published once a day, as fuel types seem to be, its lag swings within the day and may cross 60 h daily (not measured).
 - **OQ-3:** Answered 2026-12-28 by the lead rule (D-17).
 - **OQ-4:** Answered 2026-12-28 by D-19 to D-25.
-- **OQ-5 (PR3):** How the Airflow image calls the CLI and reaches the lake.
+- **OQ-5:** Answered 2026-12-28 by D-32, D-33 and D-37.
 - **OQ-6:** The lock on ADLS: the lease needs the production identity (ADR-0013). Only the Azurite connection string exists today, as for delta-rs.
 - **OQ-7:** Do the audited coverage override (ADR-0005) and `ops.dq_results` (005 OQ-6), both deferred to "orchestration", belong in this spec? Not in the PR plan.
 - **OQ-8:** Closed 2026-12-28: ADR-0014 (D-26).
-- **OQ-9:** A dead scheduler is silent (no alert comes from a job that does not run). A dead-man check outside the pipeline belongs with the production deployment.
+- **OQ-9:** A dead scheduler is silent (no alert comes from a job that does not run). Deferred to the Azure spec (D-31).
+- **OQ-10 (spec 003):** ENTSO-E answered HTTP **599** on a day-ahead price request in both demo runs of 2026-12-28 (`FR`, then `ES`). NFR-2 of spec 003 retries 429, 500, 502, 503 and 504 only, so one such answer fails the ingest step. Should 599 be retried? **Closed 2026-12-29: yes, for ENTSO-E only (D-40).**
+- **OQ-11: Should `entsoe/actual_load/DE-LU` have its own SLA?** Stale in both demos, each time because ENTSO-E's own document ended early (`docs/sources.md`): at 02:39Z on 2026-12-29 it ended at 2026-12-28T03:30Z (lag 23.4 h); at 12:06Z it ended at 2026-12-29T03:30Z (lag 9.0 h), the missing 24 h having arrived and been stored by the re-pull. FR and ES reached the current hour. Proposed: **keep 6 h for the first week of scheduled runs.** If it then alerts and resolves every day, give this series its own limit from the measured lags (SLAs are per dataset today, so that needs a small change). No SLA changed.
 
-**Blocks PR2:** nothing. D-20 and D-22 to D-25 need confirmation before merge.
+PR2 is merged. The "Proposed" parts of D-20 and D-22 to D-25 stay proposed unless a later decision above says otherwise.

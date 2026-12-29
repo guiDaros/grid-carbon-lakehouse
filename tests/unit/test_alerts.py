@@ -7,6 +7,7 @@ import base64
 import io
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -183,12 +184,73 @@ def test_a_stale_series_is_alerted_with_its_lag_and_resolved(
     hourly(root, settings, NOW + 2 * HOUR)
 
     assert texts(discord) == [
-        "[gridcarbon] ALERT | source: eia | series: interchange_hourly/CISO | status: stale"
-        " | lag: 61.0 h | run: run-1",
-        "[gridcarbon] RESOLVED | source: eia | series: interchange_hourly/CISO | status: fresh"
-        " | lag: 3.0 h | run: run-1",
+        "[gridcarbon] ALERT | freshness | 1 series | run: run-1\n"
+        "source: eia | series: interchange_hourly/CISO | status: stale | lag: 61.0 h",
+        "[gridcarbon] RESOLVED | freshness | 1 series | run: run-1\n"
+        "source: eia | series: interchange_hourly/CISO | status: fresh | lag: 3.0 h",
     ]
     assert "freshness:eia/interchange_hourly/MISO" not in state(root)
+
+
+def test_the_series_of_one_run_share_one_message_per_heading(
+    root: str, settings: Settings, discord: respx.Route, series: dict[str, timedelta]
+) -> None:
+    series.update(CISO=61 * HOUR, ERCO=62 * HOUR, MISO=2 * HOUR)
+    hourly(root, settings)
+    series.update(CISO=3 * HOUR, MISO=70 * HOUR)
+    hourly(root, settings, NOW + HOUR)
+
+    first, *later = texts(discord)
+    assert first.splitlines() == [
+        "[gridcarbon] ALERT | freshness | 2 series | run: run-1",
+        "source: eia | series: interchange_hourly/CISO | status: stale | lag: 61.0 h",
+        "source: eia | series: interchange_hourly/ERCO | status: stale | lag: 62.0 h",
+    ]
+    # One message for what recovered and one for what broke; ERCO, still open, is in neither.
+    assert sorted(text.splitlines()[0].split(" | ")[0] for text in later) == [
+        "[gridcarbon] ALERT",
+        "[gridcarbon] RESOLVED",
+    ]
+    assert not any("ERCO" in text for text in later)
+    statuses = {key: row["status"] for key, row in state(root).items()}
+    assert statuses == {
+        "freshness:eia/interchange_hourly/CISO": "resolved",
+        "freshness:eia/interchange_hourly/ERCO": "open",
+        "freshness:eia/interchange_hourly/MISO": "open",
+    }
+
+
+def test_a_long_list_of_series_is_cut_to_the_message_limit(
+    root: str, settings: Settings, discord: respx.Route, series: dict[str, timedelta]
+) -> None:
+    series.update({f"ZONE{number:03}": 61 * HOUR for number in range(60)})
+    hourly(root, settings)
+    hourly(root, settings, NOW + HOUR)
+
+    (text,) = texts(discord)  # the cut series count as told: nothing more is sent
+    header, *lines, last = text.splitlines()
+    assert len(text) <= alerts.MAX_MESSAGE_CHARS == 2000
+    assert header == "[gridcarbon] ALERT | freshness | 60 series | run: run-1"
+    assert last == f"+{60 - len(lines)} more"
+    assert len(text) + len(lines[0]) + 1 > alerts.MAX_MESSAGE_CHARS  # as many as fit
+    assert {row["last_sent_at"] for row in state(root).values()} == {NOW}
+
+
+def test_a_grouped_message_that_fails_leaves_every_series_to_be_told(
+    root: str, settings: Settings, discord: respx.Route, series: dict[str, timedelta]
+) -> None:
+    discord.mock(return_value=httpx.Response(404))
+    series.update(CISO=61 * HOUR, ERCO=62 * HOUR)
+    hourly(root, settings)
+
+    assert {row["send_error"] for row in state(root).values()} == {"HTTP 404"}
+    assert {row["last_sent_at"] for row in state(root).values()} == {None}
+
+    discord.mock(return_value=httpx.Response(204))
+    hourly(root, settings, NOW + HOUR)
+
+    assert "2 series" in texts(discord)[-1]
+    assert {row["send_error"] for row in state(root).values()} == {None}
 
 
 def test_a_failing_freshness_check_is_itself_an_alert(
@@ -245,6 +307,41 @@ def test_an_abandoned_run_not_delivered_is_retried_even_past_the_lookback(
     after_reap(root, settings, now=lambda: NOW + 2 * alerts.ABANDONED_LOOKBACK)
 
     assert state(root)["abandoned:killed"]["status"] == "resolved"
+
+
+def test_a_reaped_parent_speaks_for_its_reaped_children(
+    root: str, settings: Settings, discord: respx.Route
+) -> None:
+    parent = replace(abandoned("parent"), source="hourly", command="run hourly")
+    record_run(root, settings, parent)
+    record_run(root, settings, replace(abandoned("child-1"), parent_run_id="parent"))
+    record_run(root, settings, replace(abandoned("child-2"), parent_run_id="parent"))
+    # Its parent was not reaped, so it still speaks for itself.
+    record_run(root, settings, replace(abandoned("orphan"), parent_run_id="finished"))
+
+    after_reap(root, settings, now=lambda: NOW)
+    after_reap(root, settings, now=lambda: NOW + HOUR)
+
+    assert sorted(texts(discord)) == [
+        "[gridcarbon] ALERT | source: eia | series: ingest eia | status: abandoned | run: orphan",
+        "[gridcarbon] ALERT | source: hourly | series: run hourly | status: abandoned"
+        " | run: parent | +2 child runs",
+    ]
+    assert set(state(root)) == {"abandoned:parent", "abandoned:orphan"}
+
+
+def test_an_undelivered_parent_keeps_its_child_count_past_the_lookback(
+    root: str, settings: Settings, discord: respx.Route
+) -> None:
+    record_run(root, settings, abandoned("parent"))
+    record_run(root, settings, replace(abandoned("child"), parent_run_id="parent"))
+    discord.mock(return_value=httpx.Response(404))
+    after_reap(root, settings, now=lambda: NOW)
+
+    discord.mock(return_value=httpx.Response(204))
+    after_reap(root, settings, now=lambda: NOW + 2 * alerts.ABANDONED_LOOKBACK)
+
+    assert texts(discord)[-1].endswith(" | run: parent | +1 child run")
 
 
 def test_an_old_abandoned_run_is_not_news(
@@ -504,30 +601,108 @@ def test_a_broken_alert_table_does_not_fail_the_run(
     assert_secret_free(stream.getvalue())
 
 
-def test_without_a_url_alerting_warns_once_and_touches_nothing(
+def test_without_a_url_alerting_warns_once_and_only_records_freshness(
     monkeypatch: pytest.MonkeyPatch,
     root: str,
     settings: Settings,
     discord: respx.Route,
+    series: dict[str, timedelta],
     stream: io.StringIO,
     tmp_path: Path,
 ) -> None:
     monkeypatch.delenv("GRIDCARBON_ALERT_WEBHOOK_URL")
     unset = load_settings()
+    series.update({"CISO": 61 * HOUR, "ERCO": HOUR})
 
     hourly(root, unset, failing="ingest eia")
 
-    (line,) = [json.loads(line) for line in stream.getvalue().splitlines()]
-    assert line["level"] == "warning"
-    assert "not set" in line["event"]
+    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+    (warning,) = [line for line in lines if line["level"] == "warning"]
+    assert "not set" in warning["event"]
+    assert discord.call_count == 0
+    # The failed step is not recorded: only what the freshness check saw.
+    assert set(state(root)) == {"freshness:eia/interchange_hourly/CISO"}
+    row = state(root)["freshness:eia/interchange_hourly/CISO"]
+    assert (row["status"], row["last_sent_at"], row["send_error"]) == ("open", None, None)
+
+    # The same condition again adds no commit; a recovery closes the row, telling nobody.
+    before = version(root)
+    hourly(root, unset, NOW + HOUR)
+    assert version(root) == before
+    series["CISO"] = HOUR
+    hourly(root, unset, NOW + 2 * HOUR)
+    assert state(root)["freshness:eia/interchange_hourly/CISO"]["status"] == "resolved"
+    assert discord.call_count == 0
+
+
+def test_a_series_recorded_without_a_url_is_told_once_there_is_one(
+    monkeypatch: pytest.MonkeyPatch,
+    root: str,
+    settings: Settings,
+    discord: respx.Route,
+    series: dict[str, timedelta],
+) -> None:
+    monkeypatch.delenv("GRIDCARBON_ALERT_WEBHOOK_URL")
+    series["CISO"] = 61 * HOUR
+    hourly(root, load_settings())
+
+    hourly(root, settings, NOW + HOUR)
+
+    (text,) = texts(discord)
+    assert text.startswith("[gridcarbon] ALERT | freshness | 1 series")
+
+
+def test_without_a_url_contention_and_the_test_message_write_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    root: str,
+    settings: Settings,
+    discord: respx.Route,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("GRIDCARBON_ALERT_WEBHOOK_URL")
+    unset = load_settings()
+
+    refuse(root, unset)
+    after_reap(root, unset, now=lambda: NOW)
+    result = runner.invoke(cli.app, ["ops", "send-test-alert"])
+
+    assert result.exit_code == 0
+    assert "not set" in result.stderr
     assert discord.call_count == 0
     assert not (tmp_path / "lake").exists()
 
-    refuse(root, unset)
-    assert not (tmp_path / "lake").exists()
-    result = runner.invoke(cli.app, ["ops", "send-test-alert"])
-    assert result.exit_code == 0
-    assert "not set" in result.stderr
+
+@pytest.mark.parametrize("webhook", [True, False])
+def test_run_hourly_always_checks_and_logs_freshness_and_stale_data_does_not_fail_it(
+    monkeypatch: pytest.MonkeyPatch,
+    root: str,
+    settings: Settings,
+    discord: respx.Route,
+    steps_fail: None,
+    series: dict[str, timedelta],
+    stream: io.StringIO,
+    webhook: bool,
+) -> None:
+    monkeypatch.setattr(eia, "run_ingest", lambda *args, **kwargs: None)
+    if not webhook:
+        monkeypatch.delenv("GRIDCARBON_ALERT_WEBHOOK_URL")
+    series.update({"CISO": 61 * HOUR, "ERCO": HOUR})
+
+    run_hourly(root, load_settings(), run_id="hourly-1", lock=RunLock(), now=lambda: NOW)
+
+    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+    logged = {
+        line["series"]: (line["status"], line["lag_seconds"], line["sla_seconds"], line["run_id"])
+        for line in lines
+        if line["event"] == "series freshness"
+    }
+    assert logged == {
+        "eia/interchange_hourly/CISO": ("stale", 61 * 3600, 60 * 3600, "hourly-1"),
+        "eia/interchange_hourly/ERCO": ("fresh", 3600, 60 * 3600, "hourly-1"),
+    }
+    assert state(root)["freshness:eia/interchange_hourly/CISO"]["status"] == "open"
+    assert discord.call_count == (1 if webhook else 0)
+    assert_secret_free(stream.getvalue())
 
 
 @pytest.mark.parametrize(("status", "code"), [(204, 0), (401, 1)])

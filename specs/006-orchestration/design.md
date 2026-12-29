@@ -2,7 +2,7 @@
 
 ## Overview
 
-`gridcarbon run hourly` takes the lake's lock, closes the runs a killed process left open and calls, one after the other, the same functions as the three `ingest` commands and `publish gold`, each with its own run id under one parent. `gridcarbon ops check-freshness` reads silver and compares each series with its SLA. `run hourly` ends by alerting to a Discord webhook. `D-n`, `FR-n`, `AC-n` and `OQ-n` refer to `requirements.md`. PR3 is designed when it starts.
+`gridcarbon run hourly` takes the lake's lock, closes the runs a killed process left open and calls, one after the other, the same functions as the three `ingest` commands and `publish gold`, each with its own run id under one parent. `gridcarbon ops check-freshness` reads silver and compares each series with its SLA. `run hourly` ends by alerting to a Discord webhook. `D-n`, `FR-n`, `AC-n` and `OQ-n` refer to `requirements.md`.
 
 ## Components & files
 
@@ -21,6 +21,14 @@
 | `src/gridcarbon/hourly.py`, `cli.py` | Call `alerts`; `ops send-test-alert`; count refusals | 2 |
 | `src/gridcarbon/freshness.py` | The lead rule; new interchange and price values | 2 |
 | `src/gridcarbon/config.py`, `storage.py`, `logging.py` | `alert_webhook_url`, the `alerts` ops table, redaction of webhook paths | 2 |
+| `src/gridcarbon/alerts.py` | One message per reaped parent; grouped freshness messages (D-28, D-29) | 3 |
+| `docker/airflow/Dockerfile`, `.dockerignore` | The image: Airflow's environment as shipped, `gridcarbon`'s in `/opt/gridcarbon` | 3 |
+| `docker/airflow/init_lake.py`, `lake_report.py` | Run in the container: create the blob container; the demo's statuses and counts | 3 |
+| `docker-compose.yml` | Azurite and Airflow; named volumes | 3 |
+| `orchestration/airflow/dags/gridcarbon_hourly.py` | The DAG | 3 |
+| `scripts/local_airflow.py`, `Makefile` | `up`, `down`, `demo`, `clean` | 3 |
+| `src/gridcarbon/sources/transport.py`, `sources/entsoe/client.py` | Per-source retryable statuses; ENTSO-E adds 599 (D-40) | 3 |
+| `src/gridcarbon/alerts.py` | Freshness checked, logged and recorded with or without a webhook (D-42) | 3 |
 
 ## Data contracts
 
@@ -91,8 +99,11 @@ The reaper relies on the lock: while it holds it, no other command can be runnin
 
 ```
 run hourly, after the parent row is final (not after an interrupt or a lost lock)
+  freshness check, one "series freshness" log line per series (always, D-42)
   observations: each step (failed or not) · each series (freshness check, itself a step)
                 · rows abandoned in the last 24 h · contention: none
+  no webhook URL: only the freshness observations; nothing is sent, and a row is written
+                  when it is new or its status or condition changes
   for each key, against ops/alerts:
     active, not open            -> "ALERT"
     active, open, 24 h elapsed  -> "STILL OPEN"
@@ -104,11 +115,36 @@ run hourly, after the parent row is final (not after an interrupt or a lost lock
 run hourly refused (exit 3): count + 1; at 3, "ALERT"
 ```
 
-A message is one line: `[gridcarbon] ALERT | source: eia | series: interchange_hourly/CISO | status: stale | lag: 61.2 h | run: <run_id>` (`lead:` when the lag is negative). It is posted as `content` with `allowed_mentions` empty.
+A message is one line, `[gridcarbon] ALERT | source: hourly | series: run hourly | status: abandoned | run: <run_id> | +2 child runs` (the last part only for a reaped parent, D-28). Freshness is the exception (D-29): all series due under one heading go in one message,
+
+```
+[gridcarbon] ALERT | freshness | 2 series | run: <run_id>
+source: eia | series: interchange_hourly/CISO | status: stale | lag: 61.2 h
+source: eia | series: interchange_hourly/ERCO | status: stale | lag: 60.4 h
+```
+
+cut to 2000 characters with a last line `+N more` (`lead:` replaces `lag:` when negative). If it is not delivered, every series in it stays untold. It is posted as `content` with `allowed_mentions` empty.
 
 The send comes before the write, so a killed process repeats a message instead of losing it. Every function is best effort: it logs a class name and returns. The caller holds the run lock, except for the refused run (D-22); both write the key `lock_contention` by `MERGE`, so a simultaneous write conflicts and is retried.
 
 `webhook.py` shares the source transport's retry constants, not its client: that one sends GETs with a key in the query string, and here the URL itself is the secret.
+
+## Local Airflow
+
+```
+compose:  azurite (blob, volume)  <──  airflow (standalone, SQLite, UI 127.0.0.1:8080)
+                                         Airflow's environment: the image's, unchanged
+                                         /opt/gridcarbon: uv sync --locked --no-dev
+DAG gridcarbon_hourly ── BashOperator ── gridcarbon run hourly   exit 0 ok · 3 skipped · else failed
+make demo: up → pause → backfill 3 sources (72 h) → trigger, unpause, wait, pause
+           → task state → check-freshness → statuses and gold counts
+```
+
+- **Keys** come from the shell through `environment:`; Compose gets an empty env file. They are visible to `docker inspect` on this machine.
+- **Azurite from a container.** delta-rs and the Azure SDK use the connection string's `BlobEndpoint` (`http://azurite:10000/...`). DuckDB's delta reader takes `devstoreaccount1` to be the emulator on `127.0.0.1` and ignores it; `AZURITE_BLOB_STORAGE_URL` sets it. Host-side tests never saw this.
+- **DuckDB extensions** (`delta`, `azure`, `icu`) are installed into the image at `docker build`, for the DuckDB of `uv.lock` (D-41). `icu` is linked into the package statically, yet `duckdb.connect(config={"TimeZone": "UTC"})` in `gold/publish.py` autoloads the repository's copy: without it in the image, a publish with no internet failed (DuckDB 2.0.1, seen 2026-12-29). The extension files are those the repository serves for that version; their digests are not pinned.
+- **Timeout.** At 50 minutes Airflow ends the command; its rows stay `running` until the reaper closes them, and the lease frees itself within 60 s.
+- **Exit 4** is only `check-freshness`'s: `run hourly` succeeds with stale series (D-36).
 
 ## Idempotency & reprocessing
 
@@ -129,7 +165,9 @@ The steps are the existing commands (NFR-1). A second reap finds nothing and add
 
 ## Testing strategy
 
-Unit: the local lock, two processes and a killed one (`tests/tools/hold_lock.py`); `run_hourly` with replaced steps, and with the real ones on an empty lake, where no ingest gets as far as a request; reaper and upgrade; freshness on silver written by the real writers. Integration (Azurite): the lease (refusal, expiry after a kill, renewal, broken lease), and `run hourly`, reaper and freshness on local and `az://` lakes. Two lease tests wait about 15 s, the shortest lease Azure grants. Alerts: respx with a made-up webhook URL (each kind, repeat window, resolution, 429, exhausted 5xx, echoes, unset URL); `ops/alerts` also on Azurite. Not tested: ADLS; a real hourly run against the sources.
+PR3: Airflow is not a dependency, so `test_dag.py` reads the DAG with `ast` and `test_local_airflow.py` covers the script without Docker; the image, the DAG import and the demo are checked by hand (`tasks.md`). CI builds no image.
+
+Unit: the local lock, two processes and a killed one (`tests/tools/hold_lock.py`); `run_hourly` with replaced steps, and with the real ones on an empty lake, where no ingest gets as far as a request; reaper and upgrade; freshness on silver written by the real writers. Integration (Azurite): the lease (refusal, expiry after a kill, renewal, broken lease), and `run hourly`, reaper and freshness on local and `az://` lakes. Two lease tests wait about 15 s, the shortest lease Azure grants. Alerts: respx with a made-up webhook URL (each kind, repeat window, resolution, 429, exhausted 5xx, echoes, unset URL); `ops/alerts` also on Azurite. Not tested: ADLS; a real hourly run against the sources in which every step succeeds.
 
 ## Related ADRs
 - ADR-0003 (note of 2026-12-28), ADR-0005, ADR-0009, ADR-0010, ADR-0011, ADR-0014 (the lock).

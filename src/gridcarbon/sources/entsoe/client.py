@@ -5,8 +5,9 @@ of one HTTP 200 response, exactly as received. What the body means (data, "no da
 anything else) is decided later by `documents.classify`, after bronze is written (D-22).
 
 Status handling comes from `SourceClient` (`gridcarbon.sources.transport`):
-- 200: the body is returned. 429, 500, 502, 503, 504, timeouts and connection errors are retried,
-  5 attempts in total, jittered backoff of 1 to 60 s, `Retry-After` honoured up to 60 s (NFR-2).
+- 200: the body is returned. 429, 500, 502, 503, 504, 599, timeouts and connection errors are
+  retried, 5 attempts in total, jittered backoff of 1 to 60 s, `Retry-After` honoured up to 60 s
+  (NFR-2). 599 is retried for this source only (specs/006, D-40).
 - 400 (also with reason code 999, which means wrong parameters, never "no data"), 401 (missing or
   invalid token), every other status and redirects: `EntsoeError`, no retry, never a body (D-26).
 - The token is searched for, raw, URL-encoded and base64, in every response body whatever its
@@ -24,6 +25,7 @@ dataset, the zone, the status code and exception class names.
 
 import time
 from collections.abc import Callable
+from typing import Final
 
 import httpx
 from pydantic import SecretStr
@@ -36,8 +38,12 @@ from gridcarbon.sources.entsoe.config import (
     Zone,
 )
 from gridcarbon.sources.entsoe.requests import request_params
-from gridcarbon.sources.transport import SourceClient
+from gridcarbon.sources.transport import RETRYABLE_STATUSES, SourceClient
 from gridcarbon.windows import TimeWindow
+
+# ENTSO-E has answered 599, a status outside the standard, to requests that succeed on a later
+# try (specs/006, D-40). The other sources do not retry it.
+_RETRYABLE_STATUSES: Final = RETRYABLE_STATUSES | {599}
 
 
 class EntsoeError(Exception):
@@ -90,6 +96,7 @@ class EntsoeClient:
             echo_error=TokenEchoError,
             logger_name=__name__,
             retry_event="entsoe request retry",
+            retryable_statuses=_RETRYABLE_STATUSES,
             clock=clock,
             sleep=sleep,
         )

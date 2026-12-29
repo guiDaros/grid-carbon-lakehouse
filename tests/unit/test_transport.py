@@ -166,3 +166,15 @@ def test_failures_use_the_configured_error_class_and_log_names(
     assert line["route"] == "A75/DE"
     assert KEY not in logs.getvalue()
     assert "example.test" not in logs.getvalue()
+
+
+def test_599_is_not_retried_unless_a_source_asks_for_it(
+    client: SourceClient, router: respx.MockRouter
+) -> None:
+    # Only ENTSO-E adds it (specs/006, D-40).
+    route = router.get(URL).mock(return_value=httpx.Response(599))
+
+    with pytest.raises(OtherError):
+        client.fetch("A75/DE", URL, PARAMS)
+
+    assert route.call_count == 1

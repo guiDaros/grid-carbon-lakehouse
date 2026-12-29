@@ -89,6 +89,7 @@ class SourceClient:
     `key_param` names the query parameter that carries the key; `error` and `echo_error` are
     the source's exception classes; `logger_name` and `retry_event` name the retry log line.
     `key`, `key_param` and `echo_error` are given together, or are all `None`.
+    `retryable_statuses` lets one source retry a status the others do not (specs/003, NFR-2).
     """
 
     def __init__(
@@ -102,6 +103,7 @@ class SourceClient:
         echo_error: ErrorFactory | None,
         logger_name: str,
         retry_event: str,
+        retryable_statuses: frozenset[int] = RETRYABLE_STATUSES,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -118,6 +120,7 @@ class SourceClient:
         self._echo_error = echo_error
         self._logger_name = logger_name
         self._retry_event = retry_event
+        self._retryable_statuses = retryable_statuses
         self._clock = clock
         self._sleep = sleep
         self._last_start: float | None = None
@@ -169,7 +172,7 @@ class SourceClient:
             return _Attempt(body=response.content)
         return _Attempt(
             failure=failure,
-            retryable=response.status_code in RETRYABLE_STATUSES,
+            retryable=response.status_code in self._retryable_statuses,
             status_code=response.status_code,
             retry_after=_retry_after_seconds(response.headers.get("Retry-After")),
         )

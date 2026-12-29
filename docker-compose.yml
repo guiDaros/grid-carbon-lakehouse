@@ -1,4 +1,8 @@
-# Local services: Azurite only. Airflow and Postgres arrive with a later spec.
+# Local services: Azurite, and Airflow to schedule the CLI (specs/006). Local use only.
+#
+# Always give Compose an empty env file, so that it never reads `.env`:
+#   docker compose --env-file /dev/null ...      (PowerShell: --env-file NUL)
+# What a container needs from your shell is listed by name under `environment`.
 services:
   azurite:
     # Pinned by digest (tags can be moved); the comment names the release.
@@ -7,9 +11,59 @@ services:
     ports:
       # Blob endpoint only, bound to loopback so other machines cannot reach it.
       - "127.0.0.1:10000:10000"
+    volumes:
+      - azurite-data:/data
     healthcheck:
       # Azurite has no health endpoint, so check that the blob port accepts connections.
       test: ["CMD", "nc", "-z", "127.0.0.1", "10000"]
       interval: 2s
       timeout: 5s
       retries: 15
+
+  airflow:
+    build:
+      context: .
+      dockerfile: docker/airflow/Dockerfile
+    image: gridcarbon-airflow:local
+    depends_on:
+      azurite:
+        condition: service_healthy
+    # `standalone`: scheduler, DAG processor and UI in one container, on SQLite.
+    command: ["bash", "-c", "/opt/gridcarbon/bin/python /opt/gridcarbon-project/init_lake.py && exec airflow standalone"]
+    ports:
+      # Loopback only: every user of this UI is an administrator.
+      - "127.0.0.1:8080:8080"
+    environment:
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+      AIRFLOW__USAGE_DATA_COLLECTION__ENABLED: "False"
+      DO_NOT_TRACK: "1"
+      GRIDCARBON_ENV: local
+      GRIDCARBON_STORAGE_URI: az://gridcarbon/lake
+      GRIDCARBON_DBT_PROJECT_DIR: /opt/gridcarbon-project/dbt
+      # Azurite's public, well-known development account: not a secret (.gitleaks.toml).
+      AZURITE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+      # DuckDB's delta reader takes the development account to be the emulator on 127.0.0.1 and
+      # ignores the BlobEndpoint above; its object store reads this instead.
+      AZURITE_BLOB_STORAGE_URL: http://azurite:10000
+      # From your shell, never from a file. Unset is empty, which gridcarbon reads as unset.
+      EIA_API_KEY: ${EIA_API_KEY:-}
+      ENTSOE_API_TOKEN: ${ENTSOE_API_TOKEN:-}
+      GRIDCARBON_ALERT_WEBHOOK_URL: ${GRIDCARBON_ALERT_WEBHOOK_URL:-}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, sys, urllib.request;
+          h = json.load(urllib.request.urlopen("http://localhost:8080/api/v2/monitor/health"));
+          sys.exit(any(h[k]["status"] != "healthy" for k in ("metadatabase", "scheduler", "dag_processor")))
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 30
+
+volumes:
+  azurite-data:

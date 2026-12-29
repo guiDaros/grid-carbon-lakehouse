@@ -36,7 +36,7 @@ repos:
         # Check the whole project as configured in [tool.mypy] `files`,
         # not just the staged files, so cross-module errors are caught.
         pass_filenames: false
-        files: ^(src/|tests/|pyproject\.toml$|uv\.lock$)
+        files: ^(src/|tests/|scripts/|docker/|pyproject\.toml$|uv\.lock$)
       - id: no-ai-attribution
         name: no AI attribution in commit message
         language: pygrep
