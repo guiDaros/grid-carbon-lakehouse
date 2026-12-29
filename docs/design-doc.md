@@ -46,6 +46,8 @@ Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly`
 | `dim_zone` | `zone` | region, source system, price sequence |
 | `dim_energy_source` | `energy_source` | emission factor and reference, renewable and storage flags |
 
+**Orchestration** (spec 006). `gridcarbon run hourly` ingests the three sources and publishes gold; a failed step does not stop the others, and each step's row in `ops/pipeline_runs` points to the hourly run's (`parent_run_id`). Every writing command holds one lock per lake, `<root>/ops/run.lock` (an OS lock locally, a 60 s blob lease on `az://`). Rows a killed process left `running` are marked `abandoned`. Airflow (local) and the cloud job only call these commands.
+
 ## 5. Time semantics
 - All stored timestamps are UTC, timezone-aware.
 - Windows are half-open `[start, end)`. Each source adapter converts to the source's own convention (e.g. inclusive/exclusive end) — documented in `docs/sources.md`.
@@ -53,7 +55,7 @@ Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly`
 - Silver keeps each source's native resolution: ENTSO-E rows carry `period_start_utc` and a `resolution` column (`PT15M`, `PT30M`, `PT60M`) that is part of the key; nothing is aggregated in silver. Hourly values are computed in gold, which uses the finest resolution that fully covers an hour (specs/003 D-9, D-20). EIA data is hourly; its `period` is hour-ending and silver stores the hour start (specs/002 D-28).
 - Weather rows: `period_start_utc` is the hour described. Temperature, wind and cloud cover are the value at that instant; `shortwave_radiation` is the mean over the hour starting there. Future hours are forecasts (specs/004 D-9).
 - Revisions and late data: see ADR-0005.
-- Coverage does not tell whether a series still publishes. That is per-series freshness over silver, which is not built yet and is required in the orchestration spec.
+- Coverage does not tell whether a series still publishes. That is per-series freshness over silver: `gridcarbon ops check-freshness` (specs/006; SLAs proposed, no alerts yet).
 
 - Gold `clean_cheap_window_score` is a percentile rank within one zone over its trailing 30 days. US scores use carbon only, EU scores carbon and price: **the two are not comparable**, and neither compares zones (specs/005 D-21).
 

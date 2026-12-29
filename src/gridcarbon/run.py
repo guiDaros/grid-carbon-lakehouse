@@ -107,6 +107,7 @@ def run_pipeline[P: Planned, Q: Position](
     execute: Callable[[PipelineRun, P, RunState[Q]], None],
     error_fields: Callable[[BaseException], dict[str, object]],
     failure_detail: Callable[[Q | None, BaseException], str | None] | None = None,
+    parent_run_id: str | None = None,
 ) -> None:
     """Run one ingestion: a backfill of `requested`, or a regular run if it is `None`.
 
@@ -128,6 +129,7 @@ def run_pipeline[P: Planned, Q: Position](
         status=RunStatus.RUNNING,
         started_at=run_at,
         requested=requested,
+        parent_run_id=parent_run_id,
     )
     with run_context(run_id=run_id, source=source), _requested_context(requested):
         try:

@@ -95,6 +95,7 @@ def test_a_successful_run_has_one_row(root: str, settings: Settings) -> None:
         "started_at": STARTED,
         "finished_at": FINISHED,
         "error_summary": None,
+        "parent_run_id": None,
     }
     assert isinstance(counts, str)
     assert json.loads(counts) == {

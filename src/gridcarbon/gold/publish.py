@@ -117,6 +117,7 @@ def publish_gold(
     run_id: str,
     requested: TimeWindow | None,
     now: Callable[[], datetime] = pipeline.utc_now,
+    parent_run_id: str | None = None,
 ) -> None:
     """Build gold from all of silver and publish it: every hour, or those of `requested`.
 
@@ -135,6 +136,7 @@ def publish_gold(
         started_at=started_at,
         requested=requested,
         effective=requested,
+        parent_run_id=parent_run_id,
     )
     counts: dict[Stream, StreamCounts] = {}
     with run_context(

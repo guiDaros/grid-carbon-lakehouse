@@ -27,8 +27,9 @@ import structlog
 from structlog.typing import EventDict, Processor, WrappedLogger
 
 _OPTIONAL_CONTEXT = ("source", "window_start", "window_end")
-# These loggers report full request URLs, which carry API keys, below WARNING.
-_URL_LOGGING_LIBRARIES = ("httpx", "httpcore")
+# These loggers report full request URLs, which carry API keys, below WARNING. `azure` logs
+# every request and its headers at INFO (specs/006, NFR-3).
+_URL_LOGGING_LIBRARIES = ("httpx", "httpcore", "azure")
 
 REDACTED = "[REDACTED]"
 

@@ -93,13 +93,38 @@ def table_uri(root: str, layer: str, source: str | None, dataset: str) -> str:
     return "/".join([base, *segments, dataset])
 
 
+def lock_uri(root: str) -> str:
+    """The URI of the single-flight lock of the lake at `root` (specs/006, D-4). Not a table."""
+    return "/".join([_normalise_root(root).removesuffix("/"), Layer.OPS.value, "run.lock"])
+
+
+def local_path(uri: str) -> Path:
+    """The filesystem path of a local URI."""
+    if is_azure(uri):
+        raise ValueError("not a local location")
+    return Path(duckdb_location(uri))
+
+
+def azure_blob(uri: str, settings: Settings) -> tuple[Secret[str], str, str]:
+    """(connection string, container, blob name) of an `az://` URI, for the Azure SDK.
+
+    Raises `ConfigError` if the connection string is missing or incomplete.
+    """
+    if not is_azure(uri):
+        raise ValueError("not an az:// location")
+    _parse_connection_string(settings)  # the same checks as for delta-rs: emulator only
+    container, _, name = _normalise_root(uri).removeprefix(_AZ_PREFIX).partition("/")
+    connection_string = settings.require_azurite_connection_string().get_secret_value()
+    return Secret(connection_string), container, name
+
+
 def delta_storage_options(root: str, settings: Settings) -> Secret[dict[str, str]]:
     """Return the delta-rs `storage_options` needed to access `root`.
 
     Empty for a local root. For `az://`, the Azurite connection is read from settings;
     raises `ConfigError` if it is missing or incomplete.
     """
-    if not _is_azure(root):
+    if not is_azure(root):
         return Secret({})
 
     connection = _parse_connection_string(settings)
@@ -126,7 +151,7 @@ def duckdb_setup_statements(root: str, settings: Settings) -> Secret[tuple[str, 
     `ConfigError` if it is missing or incomplete.
     """
     statements = ["INSTALL delta;", "LOAD delta;"]
-    if _is_azure(root):
+    if is_azure(root):
         _parse_connection_string(settings)  # fail here rather than at the first query
         connection_string = settings.require_azurite_connection_string().get_secret_value()
         statements += [
@@ -263,7 +288,7 @@ def _normalise_root(root: str) -> str:
     return normalise_storage_uri(root)
 
 
-def _is_azure(root: str) -> bool:
+def is_azure(root: str) -> bool:
     return _normalise_root(root).startswith(_AZ_PREFIX)
 
 

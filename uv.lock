@@ -759,6 +759,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "arro3-core" },
+    { name = "azure-storage-blob" },
     { name = "dbt-core" },
     { name = "dbt-duckdb" },
     { name = "deltalake" },
@@ -773,7 +774,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "azure-storage-blob" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -784,6 +784,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "arro3-core", specifier = ">=0.9.1" },
+    { name = "azure-storage-blob", specifier = ">=12.31.1" },
     { name = "dbt-core", specifier = ">=1.12.8" },
     { name = "dbt-duckdb", specifier = ">=1.12.0" },
     { name = "deltalake", specifier = ">=1.7.0" },
@@ -798,7 +799,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "azure-storage-blob", specifier = ">=12.31.1" },
     { name = "mypy", specifier = ">=2.4.1" },
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.2.0" },

@@ -11,6 +11,8 @@ write raises a commit conflict and is retried (D-43). `D-n`, `FR-n` and `AC-n` r
   stream writes nothing.
 - `ops/pipeline_runs`: one row per run, `MERGE` on `run_id` (FR-12, D-33). A run writes it as
   `running` after planning and again when it ends; a run whose planning failed writes it once.
+  `parent_run_id` (specs/006) links the steps of `run hourly` to its row. `reap_stale_runs`
+  closes the rows that a killed process left `running`.
 
 All timestamps are timezone-aware UTC.
 """
@@ -20,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Final
+from typing import Final, cast
 
 import structlog
 from arro3.core import Table
@@ -86,6 +88,8 @@ PIPELINE_RUNS_SCHEMA: Final = Schema(
         _timestamp("finished_at", nullable=True),
         string_field("route_counts"),
         string_field("error_summary", nullable=True),
+        # Last, because a table written before specs/006 gets it added at the end.
+        string_field("parent_run_id", nullable=True),
     ]
 )
 PIPELINE_RUNS_KEYS: Final[tuple[str, ...]] = ("run_id",)
@@ -121,6 +125,15 @@ class RunStatus(StrEnum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    # Written by the reaper only (specs/006, D-9).
+    ABANDONED = "abandoned"
+
+
+_ABANDONED_SUMMARY: Final = "run abandoned: left running while no command held the run lock"
+_ABANDON: Final = Update(
+    {column: f"source.{column}" for column in ("status", "finished_at", "error_summary")},
+    when="(target.`status` = 'running')",
+)
 
 
 @dataclass(frozen=True)
@@ -217,6 +230,7 @@ class PipelineRun:
     finished_at: datetime | None = None
     route_counts: Mapping[Stream, StreamCounts] = field(default_factory=dict)
     error: RunError | None = None
+    parent_run_id: str | None = None
 
     def __post_init__(self) -> None:
         if (self.finished_at is None) != (self.status is RunStatus.RUNNING):
@@ -359,10 +373,67 @@ def record_run(root: str, settings: Settings, run: PipelineRun) -> None:
     data = _pipeline_runs_table(run)
 
     def attempt() -> None:
-        table = create_if_missing(pipeline_runs_uri(root), PIPELINE_RUNS_SCHEMA, settings)
-        merge(table, data, PIPELINE_RUNS_KEYS, _RUN_END)
+        merge(_open_pipeline_runs(root, settings), data, PIPELINE_RUNS_KEYS, _RUN_END)
 
     retry_on_conflict(attempt, attempts=OPS_COMMIT_ATTEMPTS)
+
+
+def reap_stale_runs(
+    root: str,
+    settings: Settings,
+    *,
+    now: datetime,
+    older_than: timedelta,
+    current_run_id: str,
+) -> list[str]:
+    """Mark as `abandoned` the rows left `running` for longer than `older_than`.
+
+    Call it only while holding the run lock (`gridcarbon.lock`): that is what makes every
+    `running` row but the caller's own a dead one. The row of `current_run_id` and those it is
+    the parent of are never touched. Returns the run ids marked, sorted. Creates no table.
+    """
+    _require_utc("now", now)
+    uri = pipeline_runs_uri(root)
+    options = delta_storage_options(uri, settings).get_secret_value()
+    if not DeltaTable.is_deltatable(uri, storage_options=options):
+        return []
+
+    def attempt() -> list[str]:
+        table = _open_pipeline_runs(root, settings)
+        stale = [
+            {
+                **row,
+                "status": RunStatus.ABANDONED.value,
+                "finished_at": now,
+                "error_summary": _ABANDONED_SUMMARY,
+            }
+            for row in read_rows(table)
+            if row["status"] == RunStatus.RUNNING.value
+            and current_run_id not in (row["run_id"], row["parent_run_id"])
+            and _age(row["started_at"], now) > older_than
+        ]
+        if stale:
+            merge(table, _pipeline_runs_rows(stale), PIPELINE_RUNS_KEYS, _ABANDON)
+        return sorted(str(row["run_id"]) for row in stale)
+
+    return retry_on_conflict(attempt, attempts=OPS_COMMIT_ATTEMPTS)
+
+
+def _age(started_at: object, now: datetime) -> timedelta:
+    if not isinstance(started_at, datetime):
+        raise TypeError("started_at is not a datetime")
+    return now - started_at
+
+
+def _open_pipeline_runs(root: str, settings: Settings) -> DeltaTable:
+    """The table, created if missing; one from before specs/006 gets `parent_run_id` added."""
+    uri = pipeline_runs_uri(root)
+    options = delta_storage_options(uri, settings).get_secret_value()
+    if DeltaTable.is_deltatable(uri, storage_options=options):
+        table = DeltaTable(uri, storage_options=options)
+        if "parent_run_id" not in [column.name for column in table.schema().fields]:
+            table.alter.add_columns([string_field("parent_run_id", nullable=True)])
+    return create_if_missing(uri, PIPELINE_RUNS_SCHEMA, settings)
 
 
 def _counts_json(counts: StreamCounts) -> dict[str, object]:
@@ -385,24 +456,38 @@ def _pipeline_runs_table(run: PipelineRun) -> Table:
         sort_keys=True,
     )
     requested, effective = run.requested, run.effective
-    return table_from(
-        PIPELINE_RUNS_SCHEMA,
+    return _pipeline_runs_rows(
         [
-            strings([run.run_id]),
-            strings([run.source]),
-            strings([run.command]),
-            strings([run.mode.value]),
-            strings([run.status.value]),
-            timestamps([requested.start if requested else None]),
-            timestamps([requested.end if requested else None]),
-            timestamps([effective.start if effective else None]),
-            timestamps([effective.end if effective else None]),
-            timestamps([run.started_at]),
-            timestamps([run.finished_at]),
-            strings([counts]),
-            strings([run.error.summary() if run.error else None]),
-        ],
+            {
+                "run_id": run.run_id,
+                "source": run.source,
+                "command": run.command,
+                "mode": run.mode.value,
+                "status": run.status.value,
+                "requested_start": requested.start if requested else None,
+                "requested_end": requested.end if requested else None,
+                "effective_start": effective.start if effective else None,
+                "effective_end": effective.end if effective else None,
+                "started_at": run.started_at,
+                "finished_at": run.finished_at,
+                "route_counts": counts,
+                "error_summary": run.error.summary() if run.error else None,
+                "parent_run_id": run.parent_run_id,
+            }
+        ]
     )
+
+
+def _pipeline_runs_rows(rows: Sequence[Mapping[str, object]]) -> Table:
+    columns = []
+    for column in PIPELINE_RUNS_SCHEMA.fields:
+        values = [row[column.name] for row in rows]
+        if column.type == PrimitiveType("timestamp"):
+            # `cast`: the rows are ours, or were read from this table.
+            columns.append(timestamps(cast("list[datetime | None]", values)))
+        else:
+            columns.append(strings(cast("list[str | None]", values)))
+    return table_from(PIPELINE_RUNS_SCHEMA, columns)
 
 
 # --- Arrow ------------------------------------------------------------------------------

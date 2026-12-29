@@ -11,6 +11,8 @@ We want a widely used orchestrator (Airflow) for dependency management, backfill
 - **Production:** Azure Container Apps **Jobs** on a cron schedule, running the same container image and the same CLI commands.
 - Enabled by the "thin orchestration, fat CLI" rule: DAGs and jobs only call `gridcarbon ...` commands.
 
+> **Note, 2026-12-28 (spec 006, D-1):** Astronomer Cosmos is dropped. `gridcarbon publish gold` runs the whole `dbt build` as the quality gate before any gold write; one Airflow task per dbt model would bypass that gate. The DAG calls the CLI like the production job does. What we lose: per-model tasks and retries in the Airflow UI (the failed models and tests are still in the run's log).
+
 ## Alternatives considered
 | Option | Why not |
 |---|---|
