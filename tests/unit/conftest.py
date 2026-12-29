@@ -45,7 +45,9 @@ def restored_logging() -> Iterator[None]:
     """Undo whatever `configure_logging` changes globally."""
     root = logging.getLogger()
     root_level = root.level
-    library_levels = {name: logging.getLogger(name).level for name in ("httpx", "httpcore")}
+    library_levels = {
+        name: logging.getLogger(name).level for name in ("httpx", "httpcore", "azure")
+    }
     structlog.contextvars.clear_contextvars()
 
     # catch_warnings restores `warnings.showwarning`, replaced by captureWarnings.

@@ -1,0 +1,89 @@
+# 006 — Orchestration: Design
+
+## Overview
+
+`gridcarbon run hourly` takes the lake's lock, closes the runs a killed process left open and calls, one after the other, the same functions as the three `ingest` commands and `publish gold`, each with its own run id under one parent. `gridcarbon ops check-freshness` reads silver and compares each series with its SLA. `D-n`, `FR-n`, `AC-n` and `OQ-n` refer to `requirements.md`. PR2 and PR3 are designed when they start.
+
+## Components & files
+
+| Path | Responsibility | PR |
+|---|---|---|
+| `src/gridcarbon/lock.py` | `run_lock`: OS file lock or blob lease with a renewal thread; `LockHeldError`, `LockLostError` | 1 |
+| `src/gridcarbon/storage.py` | `lock_uri`, `local_path`, `azure_blob` | 1 |
+| `src/gridcarbon/hourly.py` | `run_hourly`: reap, steps, parent row, stale threshold | 1 |
+| `src/gridcarbon/ops.py` | `parent_run_id`, `abandoned`, `reap_stale_runs`, in-place upgrade | 1 |
+| `src/gridcarbon/freshness.py` | SLAs, series, `evaluate`, `check_freshness`, `report` | 1 |
+| `src/gridcarbon/run.py`, `sources/*/ingest.py`, `gold/publish.py` | Pass `parent_run_id` through | 1 |
+| `src/gridcarbon/cli.py` | `run hourly`, `ops reap-stale-runs`, `ops check-freshness`, the lock and exit codes | 1 |
+| `src/gridcarbon/logging.py` | `azure` loggers at `WARNING` | 1 |
+
+## Data contracts
+
+`ops/pipeline_runs` gains `parent_run_id` (string, nullable), last. `status` gains `abandoned`, with `finished_at` set to the reap time and a fixed `error_summary`. The hourly run's row has `source = 'hourly'`, `command = 'run hourly'`, `mode = 'regular'`, empty `route_counts` and, when steps failed, their names in `error_summary`.
+
+`<root>/ops/run.lock` is an empty file or blob. It is not a Delta table and is never deleted.
+
+`check-freshness` prints `{checked_at, not_fresh, series: [{source, dataset, zone, latest_period_start_utc, lag_seconds, sla_seconds, status}]}`, `status` in `fresh`, `stale`, `no_data`.
+
+## Flow
+
+```
+run hourly
+  lock ── held ──> exit 3
+  reap stale runs      (error: logged, counted as failed, go on)
+  row "run hourly" = running
+  ingest eia → ingest entsoe → ingest openmeteo → publish gold
+       each: new run_id, parent_run_id; error: logged, next step
+       before each: lock lost? no further step
+  row "run hourly" = succeeded | failed ; release ; exit 0 | 1
+```
+
+A step that cannot read its settings gets its `failed` row from `run_hourly`; every other failure is recorded by the step itself, as when run alone. `KeyboardInterrupt` records the hourly run as failed and exits 130. A killed process (`SIGKILL`, a job timeout) records nothing: the lock frees itself (D-5) and the next run's reaper closes the rows once they are 2 h old.
+
+## The lock
+
+- **Local.** `flock(LOCK_EX | LOCK_NB)` or `msvcrt.locking(LK_NBLCK)` on an open descriptor. Held by the process, so there is nothing to expire and a killed holder blocks nobody.
+- **`az://`.** `acquire_lease(60)`, then a daemon thread renews every 20 s with SDK retries off. The lock is lost if the service says the lease is gone (404, 409, 412) or if it would expire before the next attempt. Release failure is logged; the lease expires by itself.
+- **No fencing** (D-6): Delta writes do not check the lease.
+
+## Stale runs
+
+The reaper relies on the lock: while it holds it, no other command can be running, so any other `running` row is dead. The threshold is only a margin, for a holder that lost its lease and is still finishing. An hourly ingest and publish take minutes (ENTSO-E about 160 to 190 s, publish about 9 s, `docs/sources.md`); 2 h is well above that. A long backfill cannot be reaped by mistake, because it holds the lock.
+
+## Freshness SLAs
+
+**Proposed** (D-12). Lag as defined in D-11.
+
+| Series | Observed lag (`docs/sources.md`) | SLA | Margin |
+|---|---|---|---|
+| `eia/region_hourly` | about 1 h (2026-12-10) | **6 h** | 5 h: a few missed runs |
+| `eia/fuel_type_hourly` | about 1.2 days, 29 to 31 h | **48 h** | about 17 h: looks like a daily batch, so the lag swings within a day (inference) |
+| `eia/interchange_hourly` | about 2.2 days, 52 to 54 h | **72 h** | about 18 h; equals the re-pull window (OQ-1) |
+| `entsoe/actual_load` | 55 min to 1 h 55 (2026-12-17) | **6 h** | 4 h |
+| `entsoe/generation_by_type` | about 55 min | **6 h** | 5 h |
+| `entsoe/day_ahead_price` | tomorrow already there at 16:37Z, so the lag is negative | **1 h** | noticed 1 h after the published hours run out (OQ-3) |
+| `openmeteo/weather_hourly` | about 1 h by construction: the watermark stops at run hour - 1 h | **3 h** | 2 h: one missed hourly run |
+
+`check-freshness` reads with delta-rs (`max(period_start_utc)` by zone), so it needs no DuckDB extension and no network locally.
+
+## Idempotency & reprocessing
+
+The steps are the existing commands (NFR-1). A second reap finds nothing and adds no commit. `check-freshness` writes nothing. Rerunning `run hourly` after a failure is the recovery.
+
+## Trade-offs
+
+| Option | Pros | Cons | Decision |
+|---|---|---|---|
+| OS lock vs. lock file created with `O_EXCL` and an expiry | Freed at once when the process dies; no clock, no heartbeat | Local filesystems only | OS lock |
+| Blob lease vs. a Delta lock row | Expiry is the service's; atomic | Azure SDK at runtime (D-14) | Blob lease |
+| Reaper under the lock vs. reading the holder's id | No race; no holder metadata to keep | `reap-stale-runs` by hand is refused while a run is going | Under the lock |
+| `parent_run_id` column vs. `<parent>:<source>` run ids | Plain to query | Upgrades existing tables | Column |
+| Steps in one process vs. subprocesses | No parsing of exit codes; shared logging | A crashed interpreter takes the remaining steps with it (the reaper covers the rows) | One process |
+| Sequential vs. parallel ingests | Simple; one writer at a time | The run is as long as their sum (about 3 min) | Sequential |
+
+## Testing strategy
+
+Unit: the local lock, two processes and a killed one (`tests/tools/hold_lock.py`); `run_hourly` with replaced steps, and with the real ones on an empty lake, where no ingest gets as far as a request; reaper and upgrade; freshness on silver written by the real writers. Integration (Azurite): the lease (refusal, expiry after a kill, renewal, broken lease), and `run hourly`, reaper and freshness on local and `az://` lakes. Two lease tests wait about 15 s, the shortest lease Azure grants. Not tested: ADLS; a real hourly run against the sources.
+
+## Related ADRs
+- ADR-0003 (note of 2026-12-28), ADR-0005, ADR-0009, ADR-0010, ADR-0011.

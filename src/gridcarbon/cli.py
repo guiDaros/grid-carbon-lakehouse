@@ -3,20 +3,26 @@
 All pipeline logic is exposed here; orchestrators only call these commands.
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated
+from datetime import timedelta
+from typing import Annotated, Final
 from uuid import uuid4
 
 import httpx
 import structlog
 import typer
 
-from gridcarbon import __version__
+from gridcarbon import __version__, freshness
+from gridcarbon import run as pipeline
 from gridcarbon.config import ConfigError, Settings, load_settings
 from gridcarbon.gold.publish import error_fields as publish_error_fields
 from gridcarbon.gold.publish import publish_gold
+from gridcarbon.hourly import STALE_RUN_THRESHOLD, HourlyRunError, run_hourly
+from gridcarbon.lock import LockError, LockHeldError, RunLock, run_lock
 from gridcarbon.logging import configure_logging, run_context
+from gridcarbon.ops import reap_stale_runs
 from gridcarbon.sources import credentials
 from gridcarbon.sources.eia.ingest import error_fields, run_ingest
 from gridcarbon.sources.entsoe.ingest import error_fields as entsoe_error_fields
@@ -35,6 +41,14 @@ ingest_app = typer.Typer(help="Ingest one source into bronze and silver.", no_ar
 app.add_typer(ingest_app, name="ingest")
 publish_app = typer.Typer(help="Publish computed tables.", no_args_is_help=True)
 app.add_typer(publish_app, name="publish")
+run_app = typer.Typer(help="Run the scheduled pipeline.", no_args_is_help=True)
+app.add_typer(run_app, name="run")
+ops_app = typer.Typer(help="Operate the lake: stale runs, freshness.", no_args_is_help=True)
+app.add_typer(ops_app, name="ops")
+
+# specs/006, D-7. Besides 0, 1 (failure), 2 (usage, set by Typer) and 130 (interrupted).
+EXIT_LOCK_HELD: Final = 3
+EXIT_NOT_FRESH: Final = 4
 
 
 @dataclass(frozen=True)
@@ -133,6 +147,7 @@ EndOption = Annotated[
 
 
 def _run_command(
+    state: AppState,
     name: str,
     source: str,
     start: str | None,
@@ -140,25 +155,49 @@ def _run_command(
     run: Callable[[TimeWindow | None], None],
     fields: Callable[[BaseException], dict[str, object]],
 ) -> None:
-    """Parse the window, call `run` and map every outcome to an exit code (0, 1 or 130).
+    """Parse the window and call `run` under the run lock, mapping outcomes to exit codes."""
 
-    `run` is looked up by the caller at call time. Everything below `BaseException` is caught
-    too, so that no traceback, which could quote a request URL with the secret, bypasses
-    redaction (NFR-3); the run has already marked itself failed. Only `fields(error)` is logged.
+    def locked() -> None:
+        requested = _requested_window(start, end)
+        with run_lock(state.settings.require_storage_uri(), state.settings) as lock:
+            run(requested)
+            lock.ensure_held()
+
+    _exit_codes(name, source, locked, fields)
+
+
+def _exit_codes(
+    name: str,
+    source: str,
+    action: Callable[[], None],
+    fields: Callable[[BaseException], dict[str, object]],
+) -> None:
+    """Call `action` and map every outcome to an exit code (0, 1, 3 or 130).
+
+    Everything below `BaseException` is caught too, so that no traceback, which could quote a
+    request URL with the secret, bypasses redaction (NFR-3); a run has already marked itself
+    failed. Only `fields(error)` is logged.
     """
     log = structlog.stdlib.get_logger(__name__)
     try:
         with structlog.contextvars.bound_contextvars(source=source):
-            run(_requested_window(start, end))
-    except SystemExit:
+            action()
+    except (SystemExit, typer.Exit):
         raise
     except KeyboardInterrupt:
         log.error(f"{name} interrupted", source=source)
         raise typer.Exit(code=130) from None
+    except LockHeldError as error:
+        log.error(f"{name} not started", source=source, error=str(error))
+        raise typer.Exit(code=EXIT_LOCK_HELD) from None
     except BaseException as error:
         # E.g. a pyo3 `PanicException`.
         log.error(f"{name} failed", source=source, **fields(error))
         raise typer.Exit(code=1) from None
+
+
+def _ops_error_fields(error: BaseException) -> dict[str, object]:
+    return pipeline.error_fields(error, (ConfigError, LockError, HourlyRunError))
 
 
 @ingest_app.command("eia")
@@ -169,6 +208,7 @@ def ingest_eia(ctx: typer.Context, start: StartOption = None, end: EndOption = N
     """
     state = _state(ctx)
     _run_command(
+        state,
         "ingest eia",
         "eia",
         start,
@@ -193,6 +233,7 @@ def ingest_entsoe(ctx: typer.Context, start: StartOption = None, end: EndOption 
     """
     state = _state(ctx)
     _run_command(
+        state,
         "ingest entsoe",
         "entsoe",
         start,
@@ -218,6 +259,7 @@ def ingest_openmeteo(ctx: typer.Context, start: StartOption = None, end: EndOpti
     """
     state = _state(ctx)
     _run_command(
+        state,
         "ingest openmeteo",
         "openmeteo",
         start,
@@ -259,4 +301,94 @@ def publish_gold_command(
             requested=requested,
         )
 
-    _run_command("publish gold", "gold", start, end, publish, publish_error_fields)
+    _run_command(state, "publish gold", "gold", start, end, publish, publish_error_fields)
+
+
+@run_app.command("hourly")
+def run_hourly_command(ctx: typer.Context) -> None:
+    """Reap stale runs, ingest the three sources, then publish gold.
+
+    A step that fails does not stop the others. Exits 0 if every step succeeded, 1 if any
+    failed, 3 if another command holds the run lock and 130 if interrupted.
+    """
+    state = _state(ctx)
+
+    def hourly() -> None:
+        root = state.settings.require_storage_uri()
+        with run_lock(root, state.settings) as lock:
+            run_hourly(root, state.settings, run_id=state.run_id, lock=lock)
+
+    _exit_codes("run hourly", "hourly", hourly, _ops_error_fields)
+
+
+@ops_app.command("reap-stale-runs")
+def reap_stale_runs_command(
+    ctx: typer.Context,
+    older_than_minutes: Annotated[
+        int,
+        typer.Option(
+            "--older-than-minutes",
+            min=0,
+            help="How long a run must have been 'running' to be marked 'abandoned'.",
+        ),
+    ] = int(STALE_RUN_THRESHOLD.total_seconds() // 60),
+) -> None:
+    """Mark runs that a killed process left 'running' as 'abandoned'.
+
+    Takes the run lock, so it never touches a run in progress.
+    Exits 0 on success, 1 on failure and 3 if another command holds the run lock.
+    """
+    state = _state(ctx)
+
+    def reap() -> None:
+        root = state.settings.require_storage_uri()
+        with run_lock(root, state.settings) as lock:
+            abandoned = _reap(state, root, lock, timedelta(minutes=older_than_minutes))
+        structlog.stdlib.get_logger(__name__).info(
+            "stale runs reaped", abandoned=len(abandoned), run_ids=abandoned
+        )
+
+    _exit_codes("ops reap-stale-runs", "ops", reap, _ops_error_fields)
+
+
+def _reap(state: AppState, root: str, lock: RunLock, older_than: timedelta) -> list[str]:
+    abandoned = reap_stale_runs(
+        root,
+        state.settings,
+        now=pipeline.utc_now(),
+        older_than=older_than,
+        current_run_id=state.run_id,
+    )
+    lock.ensure_held()
+    return abandoned
+
+
+@ops_app.command("check-freshness")
+def check_freshness_command(ctx: typer.Context) -> None:
+    """Compare the newest hour of every silver series with its SLA; print the result as JSON.
+
+    Reads only, and takes no lock. It does not alert.
+    Exits 0 if every series is fresh, 4 if any is stale or has no data, 1 on failure.
+    """
+    state = _state(ctx)
+
+    def check() -> None:
+        log = structlog.stdlib.get_logger(__name__)
+        root = state.settings.require_storage_uri()
+        now = pipeline.utc_now()
+        results = freshness.check_freshness(root, state.settings, now=now)
+        typer.echo(json.dumps(freshness.report(results, now)))
+        not_fresh = [r for r in results if r.status is not freshness.Status.FRESH]
+        for result in not_fresh:
+            log.warning(
+                "series not fresh",
+                series_source=result.source,
+                dataset=result.dataset,
+                zone=result.zone,
+                status=result.status.value,
+            )
+        log.info("freshness checked", series=len(results), not_fresh=len(not_fresh))
+        if not_fresh:
+            raise typer.Exit(code=EXIT_NOT_FRESH)
+
+    _exit_codes("ops check-freshness", "ops", check, _ops_error_fields)

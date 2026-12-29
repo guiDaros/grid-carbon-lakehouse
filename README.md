@@ -110,12 +110,22 @@ Known limitations:
 - Weather for a past hour can still be a forecast value, if no run re-pulled that hour after it passed.
 - Delta has no transaction over several tables: a failure while writing can leave some gold tables newer than others. Rerun the command.
 - Every publish rebuilds from all of silver; time and memory grow with history (not measured beyond a few days).
-- Gold stays on your machine: publication and licences are not decided. Run one publish at a time.
+- Gold stays on your machine: publication and licences are not decided.
+
+## Hourly run and operations
+One command does a scheduled run ([spec 006](specs/006-orchestration/requirements.md)). Each source needs one backfill first.
+
+```bash
+uv run gridcarbon run hourly               # reap stale runs, ingest the three sources, publish gold
+uv run gridcarbon ops check-freshness      # JSON per series; exit 4 if any is stale or has no data
+uv run gridcarbon ops reap-stale-runs      # mark runs a killed process left 'running' as 'abandoned'
+```
+
+A step that fails does not stop the others. Every command that writes holds one lock per lake, so a manual run cannot overlap a scheduled one: the second exits 3 at once. Exit codes: 0 success, 1 failure, 2 usage error, 3 lock held, 4 not fresh, 130 interrupted. Freshness SLAs are proposed values, and nothing alerts yet. Procedures: [`docs/runbook.md`](docs/runbook.md).
 
 ## Future
 Ideas deliberately left out of scope are listed here.
 - Rebuild silver from bronze.
 - Weather from several weighted points per zone, instead of one representative point (specs/004, D-1).
-- Per-series freshness over silver, to detect series that stop publishing (required in the orchestration spec).
 - Consumption-based carbon intensity, using ENTSO-E cross-border flows (`A11`).
 - Audited coverage override for long upstream outages (until then, [`docs/runbook.md`](docs/runbook.md) says what can and cannot be done today).

@@ -64,3 +64,17 @@ The data after the gap is not lost: a backfill of a window after the gap writes 
 | `GoldSchemaError` | nothing | A model and `gridcarbon.gold.schemas` disagree: a code defect |
 | `TableMismatchError` | nothing | A gold table on disk has another schema. Gold is derived from silver: delete that table's directory under `gold/` and publish **without** `--start` / `--end` |
 | anything else | possibly some tables | There is no transaction over tables. Run the same command again |
+
+## `run hourly` and the run lock (spec 006)
+
+| What you see | What it means | What to do |
+|---|---|---|
+| exit 3, `holds the run lock` | Another `run hourly`, ingest, publish or reap is running on this lake | Wait. Do not delete `ops/run.lock`: a local lock frees itself when its process ends, a lease on `az://` within 60 s of it |
+| exit 1, `failed steps: ...` | The named steps failed; the others ran | Read the step's row (`parent_run_id` = the hourly `run_id`) and its log line, then fix as for that command |
+| every ingest fails with `PlanError` on a new lake | A regular run needs watermarks | Backfill each source once |
+| `run lock lost` | The storage was unreachable for longer than the lease | Check that no other run overlapped, then run again |
+| a row left `running` | The process was killed | Nothing: the next `run hourly` marks it `abandoned` once it is 2 hours old. By hand: `gridcarbon ops reap-stale-runs` |
+
+## A series is not fresh
+
+`gridcarbon ops check-freshness` exits 4 and prints each series. `no_data`: nothing was ever stored for it, or for weather no coverage watermark. `stale`: look at the last runs of that source, then at the source itself (for ENTSO-E, the section above). An `eia/interchange_hourly` lag near 72 h is urgent: beyond it the data leaves the re-pull window and needs a backfill (006 OQ-1).

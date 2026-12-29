@@ -82,6 +82,12 @@ uv run python tests/tools/make_silver_lake.py data/fixture-lake data/fixture-gol
 uv run gridcarbon publish gold
 # only the hours of [start, end): both flags or neither; UTC, exact hours. The build reads all of silver
 uv run gridcarbon publish gold --start 2026-01-01T00:00Z --end 2026-01-02T00:00Z
+# scheduled run: reap stale runs, regular ingest of the three sources, publish gold (needs both keys,
+# GRIDCARBON_STORAGE_URI, one earlier backfill per source). Every ingest/publish/run/reap command
+# holds one lock per lake: exit 3 if another holds it (az:// lease 60 s, local lock no timeout)
+uv run gridcarbon run hourly  # exit 1 if any step failed
+uv run gridcarbon ops check-freshness  # JSON on stdout; exit 4 if a series is stale or has no data
+uv run gridcarbon ops reap-stale-runs  # [--older-than-minutes 120]
 uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```
 
