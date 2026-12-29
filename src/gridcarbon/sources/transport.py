@@ -46,7 +46,7 @@ REQUEST_TIMEOUT_SECONDS: Final = 30.0
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 # `NetworkError` is httpx's family of connect, read, write and close failures;
 # `RemoteProtocolError` is how it reports a server that disconnects without a response.
-_RETRYABLE_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+RETRYABLE_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 
 # The multiplier is `BACKOFF_MIN_SECONDS`: waits of about 1, 2, 4 and 8 s, plus up to 1 s.
 _backoff = wait_exponential_jitter(
@@ -193,7 +193,7 @@ class SourceClient:
             name = type(error).__name__
             return _Attempt(
                 failure=f"request failed ({name})",
-                retryable=isinstance(error, _RETRYABLE_ERRORS),
+                retryable=isinstance(error, RETRYABLE_ERRORS),
                 error_type=name,
             )
 

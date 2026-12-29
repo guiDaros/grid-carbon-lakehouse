@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     storage_uri: str | None = None
     # The dbt project of the gold build; relative to the working directory (spec 005).
     dbt_project_dir: str = "dbt"
+    # Where alerts go (spec 006). Holds a token: the whole URL is a secret. Unset: no alerts.
+    alert_webhook_url: SecretStr | None = None
     # Source credentials keep the unprefixed names used in `.env.example`.
     eia_api_key: SecretStr | None = Field(default=None, validation_alias="EIA_API_KEY")
     entsoe_api_token: SecretStr | None = Field(default=None, validation_alias="ENTSOE_API_TOKEN")
@@ -104,6 +106,15 @@ class Settings(BaseSettings):
     @classmethod
     def _upper_case_log_level(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("alert_webhook_url")
+    @classmethod
+    def _strip_webhook_url(cls, value: SecretStr | None) -> SecretStr | None:
+        # A pasted URL easily brings a newline, which cannot be part of it. Blank is unset.
+        if value is None:
+            return None
+        stripped = value.get_secret_value().strip()
+        return SecretStr(stripped) if stripped else None
 
     @field_validator("storage_uri")
     @classmethod

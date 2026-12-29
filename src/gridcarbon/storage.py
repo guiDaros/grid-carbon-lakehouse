@@ -46,7 +46,7 @@ class Source(StrEnum):
 
 # Layers laid out as <layer>/<source>/<dataset>; gold and ops have no source level.
 _SOURCE_LAYERS = frozenset({Layer.BRONZE, Layer.SILVER, Layer.QUARANTINE})
-_OPS_TABLES = ("pipeline_runs", "watermarks", "dq_results")
+_OPS_TABLES = ("pipeline_runs", "watermarks", "dq_results", "alerts")
 # snake_case, which also keeps separators and `..` out of paths.
 _TABLE_NAME = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
 

@@ -14,7 +14,7 @@ import httpx
 import structlog
 import typer
 
-from gridcarbon import __version__, freshness
+from gridcarbon import __version__, alerts, freshness
 from gridcarbon import run as pipeline
 from gridcarbon.config import ConfigError, Settings, load_settings
 from gridcarbon.gold.publish import error_fields as publish_error_fields
@@ -29,6 +29,7 @@ from gridcarbon.sources.entsoe.ingest import error_fields as entsoe_error_fields
 from gridcarbon.sources.entsoe.ingest import run_ingest as run_entsoe_ingest
 from gridcarbon.sources.openmeteo.ingest import error_fields as openmeteo_error_fields
 from gridcarbon.sources.openmeteo.ingest import run_ingest as run_openmeteo_ingest
+from gridcarbon.webhook import WebhookError
 from gridcarbon.windows import TimeWindow, WindowError, parse_window
 
 app = typer.Typer(
@@ -43,7 +44,7 @@ publish_app = typer.Typer(help="Publish computed tables.", no_args_is_help=True)
 app.add_typer(publish_app, name="publish")
 run_app = typer.Typer(help="Run the scheduled pipeline.", no_args_is_help=True)
 app.add_typer(run_app, name="run")
-ops_app = typer.Typer(help="Operate the lake: stale runs, freshness.", no_args_is_help=True)
+ops_app = typer.Typer(help="Operate the lake: stale runs, freshness, alerts.", no_args_is_help=True)
 app.add_typer(ops_app, name="ops")
 
 # specs/006, D-7. Besides 0, 1 (failure), 2 (usage, set by Typer) and 130 (interrupted).
@@ -197,7 +198,7 @@ def _exit_codes(
 
 
 def _ops_error_fields(error: BaseException) -> dict[str, object]:
-    return pipeline.error_fields(error, (ConfigError, LockError, HourlyRunError))
+    return pipeline.error_fields(error, (ConfigError, LockError, HourlyRunError, WebhookError))
 
 
 @ingest_app.command("eia")
@@ -315,8 +316,12 @@ def run_hourly_command(ctx: typer.Context) -> None:
 
     def hourly() -> None:
         root = state.settings.require_storage_uri()
-        with run_lock(root, state.settings) as lock:
-            run_hourly(root, state.settings, run_id=state.run_id, lock=lock)
+        try:
+            with run_lock(root, state.settings) as lock:
+                run_hourly(root, state.settings, run_id=state.run_id, lock=lock)
+        except LockHeldError:
+            alerts.note_contention(root, state.settings, run_id=state.run_id, now=pipeline.utc_now)
+            raise
 
     _exit_codes("run hourly", "hourly", hourly, _ops_error_fields)
 
@@ -344,6 +349,7 @@ def reap_stale_runs_command(
         root = state.settings.require_storage_uri()
         with run_lock(root, state.settings) as lock:
             abandoned = _reap(state, root, lock, timedelta(minutes=older_than_minutes))
+            alerts.after_reap(root, state.settings, now=pipeline.utc_now)
         structlog.stdlib.get_logger(__name__).info(
             "stale runs reaped", abandoned=len(abandoned), run_ids=abandoned
         )
@@ -392,3 +398,19 @@ def check_freshness_command(ctx: typer.Context) -> None:
             raise typer.Exit(code=EXIT_NOT_FRESH)
 
     _exit_codes("ops check-freshness", "ops", check, _ops_error_fields)
+
+
+@ops_app.command("send-test-alert")
+def send_test_alert_command(ctx: typer.Context) -> None:
+    """Send one test message to the alert webhook.
+
+    Writes nothing and takes no lock. Without GRIDCARBON_ALERT_WEBHOOK_URL it only warns.
+    Exits 0 if the message was accepted or none is configured, 1 on failure.
+    """
+    state = _state(ctx)
+    _exit_codes(
+        "ops send-test-alert",
+        "ops",
+        lambda: alerts.send_test(state.settings, run_id=state.run_id),
+        _ops_error_fields,
+    )

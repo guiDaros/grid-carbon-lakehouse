@@ -9,7 +9,7 @@ by name, in two places:
   object reprs and tracebacks.
 
 Covered names are API keys and tokens, and the Azure storage account key, shared
-access signature and SAS `sig` parameter.
+access signature and SAS `sig` parameter. The path of a webhook URL is also replaced.
 
 A secret that appears without its name cannot be recognised: never log a bare key.
 """
@@ -91,11 +91,15 @@ _SECRET_ENTRY = re.compile(
 )
 
 
+# A Discord webhook URL: what follows is its id and token (specs/006, FR-9).
+_WEBHOOK_PATH = re.compile(r"(?P<prefix>/api/webhooks/)[^\s\"'\\]+", re.IGNORECASE)
+
+
 def redact(text: str) -> str:
     """Replace the values of secret parameters, settings and mapping entries in `text`."""
     # Azure settings first: `sig=` inside a SAS token does not end at `;`, so it would
     # swallow the rest of a connection string.
-    for pattern in (_AZURE_SETTING, _SECRET_PARAMETER, _SECRET_ENTRY):
+    for pattern in (_AZURE_SETTING, _SECRET_PARAMETER, _SECRET_ENTRY, _WEBHOOK_PATH):
         text = pattern.sub(rf"\g<prefix>{REDACTED}", text)
     return text
 

@@ -87,6 +87,8 @@ uv run gridcarbon publish gold --start 2026-01-01T00:00Z --end 2026-01-02T00:00Z
 # holds one lock per lake: exit 3 if another holds it (az:// lease 60 s, local lock no timeout)
 uv run gridcarbon run hourly  # exit 1 if any step failed
 uv run gridcarbon ops check-freshness  # JSON on stdout; exit 4 if a series is stale or has no data
+# `run hourly` alerts if GRIDCARBON_ALERT_WEBHOOK_URL (a secret) is set; unset: one warning, no alerts
+uv run gridcarbon ops send-test-alert  # one test message; exit 1 if not accepted
 uv run gridcarbon ops reap-stale-runs  # [--older-than-minutes 120]
 uv run gridcarbon check-credentials  # one request per source (needs EIA_API_KEY, ENTSOE_API_TOKEN); exit 1 if any fails
 ```

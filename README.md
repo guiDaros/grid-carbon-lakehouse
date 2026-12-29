@@ -121,7 +121,7 @@ uv run gridcarbon ops check-freshness      # JSON per series; exit 4 if any is s
 uv run gridcarbon ops reap-stale-runs      # mark runs a killed process left 'running' as 'abandoned'
 ```
 
-A step that fails does not stop the others. Every command that writes holds one lock per lake, so a manual run cannot overlap a scheduled one: the second exits 3 at once. Exit codes: 0 success, 1 failure, 2 usage error, 3 lock held, 4 not fresh, 130 interrupted. Freshness SLAs are proposed values, and nothing alerts yet. Procedures: [`docs/runbook.md`](docs/runbook.md).
+A step that fails does not stop the others. Every command that writes holds one lock per lake, so a manual run cannot overlap a scheduled one: the second exits 3 at once. Exit codes: 0 success, 1 failure, 2 usage error, 3 lock held, 4 not fresh, 130 interrupted. Freshness SLAs are proposed values. With `GRIDCARBON_ALERT_WEBHOOK_URL` set, `run hourly` alerts a Discord channel on failed steps, stale series, abandoned runs and repeated lock contention (`gridcarbon ops send-test-alert` checks it). Procedures: [`docs/runbook.md`](docs/runbook.md).
 
 ## Future
 Ideas deliberately left out of scope are listed here.

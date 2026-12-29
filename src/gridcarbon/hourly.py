@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import structlog
 
+from gridcarbon import alerts
 from gridcarbon import run as pipeline
 from gridcarbon.config import Settings
 from gridcarbon.coverage import Mode
@@ -100,8 +101,12 @@ def run_hourly(
     """Run every step once. Raises `HourlyRunError` if any failed.
 
     `KeyboardInterrupt` stops the run at once. If the lock is lost, no further step starts.
+
+    Ends by alerting (`gridcarbon.alerts`), also when steps failed; a run stopped by an
+    interrupt or a lost lock does not. An alert that fails changes nothing here.
     """
     failed: list[str] = []
+    outcomes: list[alerts.StepOutcome] = []
     run = PipelineRun(
         run_id=run_id,
         source=SOURCE,
@@ -117,8 +122,10 @@ def run_hourly(
             )
             if abandoned:
                 _log.warning("stale runs abandoned", run_ids=abandoned)
+            outcomes.append(alerts.StepOutcome(_REAP, SOURCE, run_id, failed=False))
         except Exception as error:  # housekeeping: the ingestion still runs
             failed.append(_REAP)
+            outcomes.append(alerts.StepOutcome(_REAP, SOURCE, run_id, failed=True))
             _log.error("could not reap stale runs", error_type=type(error).__name__)
 
         record_run(root, settings, run)
@@ -126,7 +133,13 @@ def run_hourly(
             for step in _steps(root, settings, run_id):
                 if lock.lost:
                     failed.append(f"{step.command} (not run, lock lost)")
-                elif not _run_step(root, settings, step, run_id, now):
+                    continue
+                step_run_id = uuid4().hex
+                ok = _run_step(root, settings, step, step_run_id, run_id, now)
+                outcomes.append(
+                    alerts.StepOutcome(step.command, step.source, step_run_id, failed=not ok)
+                )
+                if not ok:
                     failed.append(step.command)
             lock.ensure_held()
         except BaseException as error:
@@ -148,10 +161,12 @@ def run_hourly(
                     error=RunError.from_exception(failure, detail=failure.detail),
                 ),
             )
+            alerts.after_hourly(root, settings, run_id=run_id, steps=outcomes, now=now)
             _log.error("hourly run failed", error=failure.detail)
             raise failure
 
         record_run(root, settings, replace(run, status=RunStatus.SUCCEEDED, finished_at=now()))
+        alerts.after_hourly(root, settings, run_id=run_id, steps=outcomes, now=now)
         _log.info("hourly run succeeded")
 
 
@@ -159,11 +174,11 @@ def _run_step(
     root: str,
     settings: Settings,
     step: _Step,
+    run_id: str,
     parent: str,
     now: Callable[[], datetime],
 ) -> bool:
     """Run one step, keeping its failure here. `True` if it succeeded."""
-    run_id = uuid4().hex
     with structlog.contextvars.bound_contextvars(
         run_id=run_id, source=step.source, parent_run_id=parent
     ):

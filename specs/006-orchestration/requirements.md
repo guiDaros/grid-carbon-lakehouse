@@ -20,12 +20,14 @@ Run the pipeline every hour without anyone watching it: one command that ingests
 - A regular run needs watermarks, so on an empty lake `run hourly` fails until each source has been backfilled once.
 - The lock does not fence: a holder that loses its lease finishes the step it is in (D-6).
 - Freshness is per zone: one fuel type, neighbour or production type that stops is hidden by the others (D-11).
-- `check-freshness` reports; it does not alert until PR2.
+- Only `run hourly` checks freshness for alerts; `check-freshness` by hand reports and alerts nothing.
+- Alerts are sent by the pipeline itself: if the scheduled job stops running, nothing says so.
+- A condition that clears and returns between runs is alerted again at once; there is no damping.
 - Writers that do not go through the CLI (tests, a script calling the library) take no lock.
 
 ## 2. Decisions
 
-"Human, 2026-12-28" was stated in the request for this spec. "Proposed" was drafted by Claude Code and is not confirmed.
+"Human, 2026-12-28" was stated by the human, in the request for this spec or for PR2. "Proposed" was drafted by Claude Code and is not confirmed.
 
 | # | Topic | Decision | Basis |
 |---|---|---|---|
@@ -40,10 +42,21 @@ Run the pipeline every hour without anyone watching it: one command that ingests
 | D-9 | Stale runs | A row left `running` past the threshold becomes `abandoned`. The reaper runs only while holding the lock, so it cannot touch a live run. `run hourly` calls it first; its failure does not stop the ingestion but fails the run. | Behaviour: human, 2026-12-28. Lock and failure rule: Proposed |
 | D-10 | Stale threshold | 2 hours, `--older-than-minutes` to change it. | Proposed |
 | D-11 | Freshness series | (source, dataset, zone); for EIA the respondent, `fromba` for interchange. Lag = check time minus the newest realised `period_start_utc`; forecasts and null values do not count. An expected series with nothing is `no_data`. | Human, 2026-12-28; details: Proposed |
-| D-12 | SLAs | The values of `design.md`, "Freshness SLAs", as code constants. A lag equal to the SLA passes. | Boundary and source: human. Values: **Proposed** |
+| D-12 | SLAs | The values of `design.md`, "Freshness SLAs", as code constants. A lag equal to the SLA passes. Amended 2026-12-28: D-16 to D-18. | Boundary and source: human. Values: **Proposed** |
 | D-13 | Weather freshness | The newest hour counted is the earlier of the newest ended hour in silver and the coverage watermark. Silver holds forecasts 48 h ahead, which alone would look fresh for two days after ingestion stopped. | Proposed |
 | D-14 | Dependency | `azure-storage-blob` moves from the dev group to the runtime dependencies, for the lease. Same version and lock entry; no new package in `uv.lock`. | "Use the Azure SDK already present": human. The move: Proposed |
 | D-15 | PR plan | PR1 spec, `run hourly`, lock, reaper, freshness; PR2 alerts; PR3 Airflow. | Human, 2026-12-28 |
+| D-16 | EIA interchange SLA | 60 h, not 72 h, so that it fires while the data is still inside the 72 h re-pull. It is also the trigger for 002 OQ-20. | Human, 2026-12-28 |
+| D-17 | Day-ahead price | A lead rule: the newest price period must start at least 6 h after the check time. Just before the daily publication it is normally about 11 h ahead. | Human, 2026-12-28 |
+| D-18 | Status of the SLAs | All of them: **Proposed, revisit after weeks of real runs.** | Human, 2026-12-28 |
+| D-19 | Alert kinds and message | A failed step of `run hourly`; a series not fresh (`run hourly` runs the check at its end); a run reaped as `abandoned`; repeated lock contention. A Discord webhook, one message per alert, holding source, series, status, lag and run id: no secret and no data value (003 D-27). `ops send-test-alert` sends one test message. Without `GRIDCARBON_ALERT_WEBHOOK_URL`, alerting is skipped with one warning and nothing fails. | Human, 2026-12-28 |
+| D-20 | Repeat window | While a condition lasts it is sent again every **24 h**. | Window N: human asked for a proposal. Value: Proposed |
+| D-21 | Alert state | `ops/alerts`, one row per alert key, `open` or `resolved` (`pending` below the contention threshold). Send on open, repeat by D-20, one "resolved" message when it clears; none if the alert was never delivered. Written by `MERGE`. | Table, open/resolved, messages: human. Details: Proposed |
+| D-22 | Lock contention | **3** refused `run hourly` in a row, with no `run hourly` getting the lock between them. Manual commands that are refused do not count. A refused `run hourly` writes its count to `ops/alerts` and may send, **without the lock**: an exception to FR-2 and AC-1, which otherwise hold. With no webhook URL it writes nothing. | "e.g. 3 consecutive exit-3 runs": human. Rest: Proposed |
+| D-23 | Abandoned runs | An event, not a condition: one message per reaped row (a killed hourly run has usually two: its own and a step's), never repeated once delivered, never "resolved". Rows reaped in the last 24 h are considered. | Proposed |
+| D-24 | Delivery failures | Retries as in the source transport (429 and 5xx, connection errors, 5 attempts, `Retry-After` capped at 60 s). No redirects. A failure is logged and stored in `send_error`, the message is tried again by the next run, and it never changes the outcome of a command (except `send-test-alert`, which exits 1). After one failure the rest of that run's messages are left for the next. Delivery is at least once. | Retry on 429/5xx, not failing the step, record: human. Rest: Proposed |
+| D-25 | Who alerts | `run hourly` (all kinds) and `ops reap-stale-runs` (abandoned). Ingest, publish and `check-freshness` by hand do not. A run stopped by an interrupt or a lost lock sends nothing; the next one does. | Proposed |
+| D-26 | Lock ADR | The lock is recorded in ADR-0014. | Human, 2026-12-28 |
 
 ## 3. Functional requirements
 
@@ -55,10 +68,10 @@ PR1:
 - FR-5: `ops reap-stale-runs` shall follow D-9 and D-10 and create no table.
 - FR-6: `ops check-freshness` shall follow D-11 to D-13, print one JSON document on stdout and exit 0 or 4. It shall write nothing.
 
-PR2 (detailed before it starts, OQ-4):
-- FR-7: The system shall send alerts for failed runs and series that are not fresh to a Discord webhook.
-- FR-8: Alert state under `ops/` shall keep the same condition from being sent again and again.
-- FR-9: The webhook URL (`GRIDCARBON_ALERT_WEBHOOK_URL`) is a secret: checked for echoes like the source keys, never logged or stored.
+PR2:
+- FR-7: The system shall send the alerts of D-19, D-22 and D-23 to the Discord webhook, from the commands of D-25, and offer `gridcarbon ops send-test-alert`. An alert shall never change the outcome of the command it reports on.
+- FR-8: `ops/alerts` shall de-duplicate as in D-20 and D-21.
+- FR-9: The webhook URL (`GRIDCARBON_ALERT_WEBHOOK_URL`) is a secret: no log line, error or row holds it or its token, every response is searched for both (raw, URL-encoded, base64), and redirects are not followed.
 
 PR3 (detailed before it starts, OQ-5):
 - FR-10: Airflow 3 shall run locally in its own image; `apache-airflow` shall not be a dependency of `gridcarbon`.
@@ -76,34 +89,40 @@ PR3 (detailed before it starts, OQ-5):
 
 ## 5. Acceptance criteria
 
-- [ ] AC-1 (FR-2): Given a held lock, when any command of D-4 runs, then it exits 3 and writes nothing.
-- [ ] AC-2 (FR-2, FR-3): Given a holder in another process, local and `az://`, then a second is refused at once.
-- [ ] AC-3 (FR-3): Given a killed holder, then a local lock is free at once and a lease within its duration.
-- [ ] AC-4 (FR-3, D-6): Given a command longer than the lease, then the lease is renewed; given a broken lease, then the lock reports lost and no further step starts.
-- [ ] AC-5 (FR-1): Given any one step failing, then the others run in order and the command exits 1.
-- [ ] AC-6 (FR-4): Given an hourly run, then there is one row per step and one for the run, linked, also for a step without its key.
-- [ ] AC-7 (FR-1): Given an interrupt, then no further step runs and the run is recorded as `failed`.
-- [ ] AC-8 (NFR-3, NFR-4): Given a failing step, then logs are JSON without keys or exception text.
-- [ ] AC-9 (FR-5): Given stale, recent, finished and own rows, then only the stale ones become `abandoned`, and a second reap adds no commit.
-- [ ] AC-10 (D-8): Given a `pipeline_runs` table from before this spec, then it is upgraded in place with protocol 1/2.
-- [ ] AC-11 (FR-6, D-12): Given a lag exactly at the SLA, then `fresh`; just over, `stale`.
-- [ ] AC-12 (FR-6, D-11, D-13): Given forecasts, null values or stored weather forecasts, then they do not make a series fresh.
-- [ ] AC-13 (FR-6): Given a series without data, then it is reported; the check adds no commit.
-- [ ] AC-14 (FR-6): Given the check, then JSON on stdout and exit 0, 4 or 1.
+- [x] AC-1 (FR-2): Given a held lock, when any command of D-4 runs, then it exits 3 and writes nothing.
+- [x] AC-2 (FR-2, FR-3): Given a holder in another process, local and `az://`, then a second is refused at once.
+- [x] AC-3 (FR-3): Given a killed holder, then a local lock is free at once and a lease within its duration.
+- [x] AC-4 (FR-3, D-6): Given a command longer than the lease, then the lease is renewed; given a broken lease, then the lock reports lost and no further step starts.
+- [x] AC-5 (FR-1): Given any one step failing, then the others run in order and the command exits 1.
+- [x] AC-6 (FR-4): Given an hourly run, then there is one row per step and one for the run, linked, also for a step without its key.
+- [x] AC-7 (FR-1): Given an interrupt, then no further step runs and the run is recorded as `failed`.
+- [x] AC-8 (NFR-3, NFR-4): Given a failing step, then logs are JSON without keys or exception text.
+- [x] AC-9 (FR-5): Given stale, recent, finished and own rows, then only the stale ones become `abandoned`, and a second reap adds no commit.
+- [x] AC-10 (D-8): Given a `pipeline_runs` table from before this spec, then it is upgraded in place with protocol 1/2.
+- [x] AC-11 (FR-6, D-12): Given a lag exactly at the SLA, then `fresh`; just over, `stale`.
+- [x] AC-12 (FR-6, D-11, D-13): Given forecasts, null values or stored weather forecasts, then they do not make a series fresh.
+- [x] AC-13 (FR-6): Given a series without data, then it is reported; the check adds no commit.
+- [x] AC-14 (FR-6): Given the check, then JSON on stdout and exit 0, 4 or 1.
 - [ ] AC-15 (FR-7, FR-8, PR2): Given the same failure twice, then one alert.
 - [ ] AC-16 (FR-9, PR2): Given any alert path, then the webhook URL is in no log, table or error.
 - [ ] AC-17 (FR-10, FR-11, PR3): Given the DAG, then it imports, calls only the CLI and allows one active run.
 - [ ] AC-18 (FR-12, PR3): Given `make demo`, then a run succeeds and is recorded (manual check).
+- [ ] AC-19 (FR-8, D-20, D-21, PR2): Given an open alert, then nothing is sent or committed until 24 h have passed; given that it clears, then one "resolved" message.
+- [ ] AC-20 (FR-7, D-19, D-22, D-23, PR2): Given each alert kind, then it is sent; contention at the third refusal and not before.
+- [ ] AC-21 (FR-7, D-24, PR2): Given 429 then success, or a webhook that stays down, then the message is retried or recorded, and the command's outcome is unchanged.
+- [ ] AC-22 (FR-7, D-19, PR2): Given no webhook URL, then one warning, no state and no failure.
+- [ ] AC-23 (FR-7, PR2): Given `ops send-test-alert` against the real webhook, then it exits 0 (manual check).
 
 ## 6. Open questions
 
-- **OQ-1 (002 OQ-20: a re-pull window per route?): still open.** The SLAs do not answer it: there is one lag observation per EIA route. They give the trigger. An interchange lag over its 72 h SLA means data is about to leave the 72 h re-pull, and a window per route must then be decided. Observed about 2.2 days, so the margin is about 18 h. Revisit after a week of scheduled runs.
-- **OQ-2:** Are the SLAs right? They rest on one observation per source (`docs/sources.md`), none over a weekend. To confirm with the lags `check-freshness` reports once runs are scheduled.
-- **OQ-3:** Should the day-ahead price check require tomorrow's prices after a given hour, instead of noticing only when today's run out?
-- **OQ-4 (PR2):** Which conditions alert, how long until a repeat, and whether recovery is announced.
+- **OQ-1 (002 OQ-20: a re-pull window per route?): still open.** The SLAs do not answer it: there is one lag observation per EIA route. The trigger is now the interchange SLA of 60 h (D-16): an alert on it means data is 12 h from leaving the 72 h re-pull, and a window per route must then be decided. Observed about 2.2 days (52 to 54 h).
+- **OQ-2:** Are the SLAs right? They rest on one observation per source (`docs/sources.md`), none over a weekend. To confirm with the lags `check-freshness` reports once runs are scheduled. Interchange is the closest to its limit: if it is published once a day, as fuel types seem to be, its lag swings within the day and may cross 60 h daily (not measured).
+- **OQ-3:** Answered 2026-12-28 by the lead rule (D-17).
+- **OQ-4:** Answered 2026-12-28 by D-19 to D-25.
 - **OQ-5 (PR3):** How the Airflow image calls the CLI and reaches the lake.
 - **OQ-6:** The lock on ADLS: the lease needs the production identity (ADR-0013). Only the Azurite connection string exists today, as for delta-rs.
 - **OQ-7:** Do the audited coverage override (ADR-0005) and `ops.dq_results` (005 OQ-6), both deferred to "orchestration", belong in this spec? Not in the PR plan.
-- **OQ-8:** Should the lock be recorded in an ADR (mechanism, no fencing)? Proposed: yes; not written, the human owns `docs/adr/`.
+- **OQ-8:** Closed 2026-12-28: ADR-0014 (D-26).
+- **OQ-9:** A dead scheduler is silent (no alert comes from a job that does not run). A dead-man check outside the pipeline belongs with the production deployment.
 
-**Blocks PR1:** nothing. D-12 and D-14 need confirmation before merge.
+**Blocks PR2:** nothing. D-20 and D-22 to D-25 need confirmation before merge.
