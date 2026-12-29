@@ -77,4 +77,18 @@ The data after the gap is not lost: a backfill of a window after the gap writes 
 
 ## A series is not fresh
 
-`gridcarbon ops check-freshness` exits 4 and prints each series. `no_data`: nothing was ever stored for it, or for weather no coverage watermark. `stale`: look at the last runs of that source, then at the source itself (for ENTSO-E, the section above). An `eia/interchange_hourly` lag near 72 h is urgent: beyond it the data leaves the re-pull window and needs a backfill (006 OQ-1).
+`gridcarbon ops check-freshness` exits 4 and prints each series. `no_data`: nothing was ever stored for it, or for weather no coverage watermark. `stale`: look at the last runs of that source, then at the source itself (for ENTSO-E, the section above). An `eia/interchange_hourly` lag over 60 h is urgent: past 72 h the data leaves the re-pull window and needs a backfill (006 OQ-1). For `day_ahead_price` the rule is a lead: it is stale when fewer than 6 h of published prices remain ahead.
+
+## Alerts (spec 006)
+
+Set `GRIDCARBON_ALERT_WEBHOOK_URL` to a Discord webhook URL. It is a secret. Check it with `gridcarbon ops send-test-alert` (exit 0 also when unset: read the log).
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `series: ingest ...` or `publish gold`, `status: failed` | A step of `run hourly` failed | Read its row in `ops/pipeline_runs` by the run id, then as above |
+| `status: stale` or `no_data` | A series is not fresh | "A series is not fresh" |
+| `status: abandoned` | A run was killed before it could record its end | Find why (timeout, memory); the next run does the work again |
+| `series: run lock`, `status: contended` | 3 hourly runs in a row found the lock held | Look for a long backfill or a hung process |
+| `series: check freshness`, `status: failed` | The freshness check itself broke: freshness is not being watched | Run `gridcarbon ops check-freshness` |
+
+An open condition is repeated every 24 h and followed by `RESOLVED`. On a lake that lacks data, expect one message per series. If messages stop arriving, look for `alert not sent` or `alerting failed` in the logs and `send_error` in `ops/alerts`. No message arrives if the scheduled job itself does not run.

@@ -13,16 +13,16 @@
 > **Evidence** is what is shown when the task is reported done.
 
 ### PR1
-- [x] T1 [pending commit]: run lock, local and blob lease; every writing command takes it; exit 3; `azure-storage-blob` to the runtime dependencies. — FR-2, FR-3, AC-1 to AC-4, D-14. Evidence: `test_lock.py`, `test_lock_azurite.py`, `test_cli_ops.py` (exit 3 for the six commands).
-- [x] T2 [pending commit]: `parent_run_id` with in-place upgrade, `reap_stale_runs`, `ops reap-stale-runs`. — FR-5, AC-9, AC-10. Evidence: `test_reaper.py`.
-- [x] T3 [pending commit]: `run hourly`. — FR-1, FR-4, AC-5 to AC-8. Evidence: `test_hourly.py`, `test_orchestration_e2e.py` (local and Azurite).
-- [x] T4 [pending commit]: `ops check-freshness` and the SLAs. — FR-6, AC-11 to AC-14. Evidence: `test_freshness.py`, `test_cli_ops.py`, `test_orchestration_e2e.py`. The SLA values are still Proposed.
-- [x] T5 [pending commit]: docs: ADR-0003 note (asked for), `docs/design-doc.md`, `docs/runbook.md`, `README.md`, `CLAUDE.md` "Commands". Evidence: the diff of those files.
+- [x] T1 [234f3d3]: run lock, local and blob lease; every writing command takes it; exit 3; `azure-storage-blob` to the runtime dependencies. — FR-2, FR-3, AC-1 to AC-4, D-14. Evidence: `test_lock.py`, `test_lock_azurite.py`, `test_cli_ops.py` (exit 3 for the six commands).
+- [x] T2 [234f3d3]: `parent_run_id` with in-place upgrade, `reap_stale_runs`, `ops reap-stale-runs`. — FR-5, AC-9, AC-10. Evidence: `test_reaper.py`.
+- [x] T3 [234f3d3]: `run hourly`. — FR-1, FR-4, AC-5 to AC-8. Evidence: `test_hourly.py`, `test_orchestration_e2e.py` (local and Azurite).
+- [x] T4 [234f3d3]: `ops check-freshness` and the SLAs. — FR-6, AC-11 to AC-14. Evidence: `test_freshness.py`, `test_cli_ops.py`, `test_orchestration_e2e.py`. The SLA values are still Proposed.
+- [x] T5 [234f3d3]: docs: ADR-0003 note (asked for), `docs/design-doc.md`, `docs/runbook.md`, `README.md`, `CLAUDE.md` "Commands". Evidence: the diff of those files.
 
 ### PR2
-- [ ] T6: detail FR-7 to FR-9 and answer OQ-4.
-- [ ] T7: alert state under `ops/`, de-duplication. — AC-15.
-- [ ] T8: webhook sender; the URL as a secret. — AC-16.
+- [x] T6 [pending commit]: detail FR-7 to FR-9, answer OQ-4; SLA decisions D-16 to D-18; ADR-0014. Evidence: the diff of `requirements.md`, `design.md`, `docs/adr/`; `test_freshness.py` (lead rule, 60 h).
+- [x] T7 [pending commit]: alert state under `ops/`, de-duplication, the four kinds. — AC-15, AC-19, AC-20. Evidence: `test_alerts.py`, `test_alerts_state.py`.
+- [x] T8 [pending commit]: webhook sender, the URL as a secret, `ops send-test-alert`. — AC-16, AC-21 to AC-23. Evidence: `test_alerts.py`; the real test message (below).
 
 ### PR3
 - [ ] T9: Airflow 3 image and Compose services; answer OQ-5.
@@ -44,6 +44,20 @@ AC-1 to AC-14 have passing tests; AC-15 to AC-18 belong to PR2 and PR3. Windows 
 | AC-9, AC-10 | `test_reaper.py` |
 | AC-11 to AC-13 | `test_freshness.py` |
 | AC-14 | `test_cli_ops.py` |
+
+## Acceptance criteria status, PR2 (2026-12-28)
+
+Windows and Linux (WSL), locally: 1893 unit and 217 integration tests passed. CI has not run.
+
+| AC | Evidence (`test_alerts.py` unless said) |
+|---|---|
+| AC-15 | `test_a_failed_step_is_sent_once_then_after_the_window_then_resolved` |
+| AC-16 | `test_a_response_that_holds_the_url_is_a_failure_without_retry`, `test_a_failed_send_is_recorded_and_tried_again_by_the_next_run`, `test_a_malformed_url_fails_the_send_without_being_quoted` |
+| AC-19 | as AC-15, and `test_a_resolution_not_delivered_is_tried_again` |
+| AC-20 | the failed step, stale series, abandoned run and contention tests; `test_alerts_state.py` (local and Azurite) |
+| AC-21 | `test_429_then_success_waits_as_asked`, `test_run_hourly_alerts_without_its_outcome_depending_on_delivery` |
+| AC-22 | `test_without_a_url_alerting_warns_once_and_touches_nothing` |
+| AC-23 | manual: `ops send-test-alert` run once on 2026-12-28 against the real webhook, exit 0, log free of the URL and token. Arrival in the channel not checked. |
 
 ## Done when
 - [ ] All acceptance criteria in `requirements.md` have a passing test, or are recorded as manual checks

@@ -2,7 +2,7 @@
 
 ## Overview
 
-`gridcarbon run hourly` takes the lake's lock, closes the runs a killed process left open and calls, one after the other, the same functions as the three `ingest` commands and `publish gold`, each with its own run id under one parent. `gridcarbon ops check-freshness` reads silver and compares each series with its SLA. `D-n`, `FR-n`, `AC-n` and `OQ-n` refer to `requirements.md`. PR2 and PR3 are designed when they start.
+`gridcarbon run hourly` takes the lake's lock, closes the runs a killed process left open and calls, one after the other, the same functions as the three `ingest` commands and `publish gold`, each with its own run id under one parent. `gridcarbon ops check-freshness` reads silver and compares each series with its SLA. `run hourly` ends by alerting to a Discord webhook. `D-n`, `FR-n`, `AC-n` and `OQ-n` refer to `requirements.md`. PR3 is designed when it starts.
 
 ## Components & files
 
@@ -16,6 +16,11 @@
 | `src/gridcarbon/run.py`, `sources/*/ingest.py`, `gold/publish.py` | Pass `parent_run_id` through | 1 |
 | `src/gridcarbon/cli.py` | `run hourly`, `ops reap-stale-runs`, `ops check-freshness`, the lock and exit codes | 1 |
 | `src/gridcarbon/logging.py` | `azure` loggers at `WARNING` | 1 |
+| `src/gridcarbon/webhook.py` | One Discord message: retries, echo check, safe errors | 2 |
+| `src/gridcarbon/alerts.py` | Observations, de-duplication, `ops/alerts`, message text | 2 |
+| `src/gridcarbon/hourly.py`, `cli.py` | Call `alerts`; `ops send-test-alert`; count refusals | 2 |
+| `src/gridcarbon/freshness.py` | The lead rule; new interchange and price values | 2 |
+| `src/gridcarbon/config.py`, `storage.py`, `logging.py` | `alert_webhook_url`, the `alerts` ops table, redaction of webhook paths | 2 |
 
 ## Data contracts
 
@@ -23,7 +28,23 @@
 
 `<root>/ops/run.lock` is an empty file or blob. It is not a Delta table and is never deleted.
 
-`check-freshness` prints `{checked_at, not_fresh, series: [{source, dataset, zone, latest_period_start_utc, lag_seconds, sla_seconds, status}]}`, `status` in `fresh`, `stale`, `no_data`.
+`check-freshness` prints `{checked_at, not_fresh, series: [{source, dataset, zone, latest_period_start_utc, lag_seconds, sla_seconds, status}]}`, `status` in `fresh`, `stale`, `no_data`. Each series also has `rule`: `max_lag`, or `min_lead` for day-ahead prices, where `sla_seconds` is the smallest lead and `lag_seconds` is negative.
+
+`ops/alerts`, key `alert_key`, `MERGE` only:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `alert_key` | string | `step:<command>`, `freshness:<source>/<dataset>/<zone>`, `abandoned:<run_id>`, `lock_contention` |
+| `kind` | string | `step_failed`, `freshness`, `abandoned_run`, `lock_contention` |
+| `source`, `series` | string | What the message names |
+| `status` | string | `pending`, `open`, `resolved` |
+| `condition` | string | `failed`, `stale`, `no_data`, `abandoned`, `contended` |
+| `run_id` | string | The run that last saw it |
+| `lag_seconds` | long, null | Freshness only |
+| `occurrences` | long | Contention only: refusals in a row |
+| `opened_at`, `updated_at` | timestamp | |
+| `last_sent_at`, `resolved_at` | timestamp, null | `last_sent_at` is the last delivered message of the open alert |
+| `send_error` | string, null | Why the last send failed: status or exception class name |
 
 ## Flow
 
@@ -52,23 +73,46 @@ The reaper relies on the lock: while it holds it, no other command can be runnin
 
 ## Freshness SLAs
 
-**Proposed** (D-12). Lag as defined in D-11.
+**Proposed, revisit after weeks of real runs** (D-18). Lag as defined in D-11.
 
 | Series | Observed lag (`docs/sources.md`) | SLA | Margin |
 |---|---|---|---|
 | `eia/region_hourly` | about 1 h (2026-12-10) | **6 h** | 5 h: a few missed runs |
 | `eia/fuel_type_hourly` | about 1.2 days, 29 to 31 h | **48 h** | about 17 h: looks like a daily batch, so the lag swings within a day (inference) |
-| `eia/interchange_hourly` | about 2.2 days, 52 to 54 h | **72 h** | about 18 h; equals the re-pull window (OQ-1) |
+| `eia/interchange_hourly` | about 2.2 days, 52 to 54 h | **60 h** (D-16) | about 6 h; 12 h under the re-pull window (OQ-1, OQ-2) |
 | `entsoe/actual_load` | 55 min to 1 h 55 (2026-12-17) | **6 h** | 4 h |
 | `entsoe/generation_by_type` | about 55 min | **6 h** | 5 h |
-| `entsoe/day_ahead_price` | tomorrow already there at 16:37Z, so the lag is negative | **1 h** | noticed 1 h after the published hours run out (OQ-3) |
+| `entsoe/day_ahead_price` | tomorrow already there at 16:37Z; about 11 h ahead just before publication (expected) | **lead of at least 6 h** (D-17) | about 5 h: a late publication |
 | `openmeteo/weather_hourly` | about 1 h by construction: the watermark stops at run hour - 1 h | **3 h** | 2 h: one missed hourly run |
 
 `check-freshness` reads with delta-rs (`max(period_start_utc)` by zone), so it needs no DuckDB extension and no network locally.
 
+## Alerts
+
+```
+run hourly, after the parent row is final (not after an interrupt or a lost lock)
+  observations: each step (failed or not) · each series (freshness check, itself a step)
+                · rows abandoned in the last 24 h · contention: none
+  for each key, against ops/alerts:
+    active, not open            -> "ALERT"
+    active, open, 24 h elapsed  -> "STILL OPEN"
+    active, open                -> nothing, no commit
+    cleared, was delivered      -> "RESOLVED"
+    cleared, never delivered    -> resolved silently
+  one MERGE of the changed rows
+
+run hourly refused (exit 3): count + 1; at 3, "ALERT"
+```
+
+A message is one line: `[gridcarbon] ALERT | source: eia | series: interchange_hourly/CISO | status: stale | lag: 61.2 h | run: <run_id>` (`lead:` when the lag is negative). It is posted as `content` with `allowed_mentions` empty.
+
+The send comes before the write, so a killed process repeats a message instead of losing it. Every function is best effort: it logs a class name and returns. The caller holds the run lock, except for the refused run (D-22); both write the key `lock_contention` by `MERGE`, so a simultaneous write conflicts and is retried.
+
+`webhook.py` shares the source transport's retry constants, not its client: that one sends GETs with a key in the query string, and here the URL itself is the secret.
+
 ## Idempotency & reprocessing
 
-The steps are the existing commands (NFR-1). A second reap finds nothing and adds no commit. `check-freshness` writes nothing. Rerunning `run hourly` after a failure is the recovery.
+The steps are the existing commands (NFR-1). A second reap finds nothing and adds no commit. `check-freshness` writes nothing. An alert that is not due adds no commit to `ops/alerts`. Rerunning `run hourly` after a failure is the recovery.
 
 ## Trade-offs
 
@@ -79,11 +123,13 @@ The steps are the existing commands (NFR-1). A second reap finds nothing and add
 | Reaper under the lock vs. reading the holder's id | No race; no holder metadata to keep | `reap-stale-runs` by hand is refused while a run is going | Under the lock |
 | `parent_run_id` column vs. `<parent>:<source>` run ids | Plain to query | Upgrades existing tables | Column |
 | Steps in one process vs. subprocesses | No parsing of exit codes; shared logging | A crashed interpreter takes the remaining steps with it (the reaper covers the rows) | One process |
+| Alert state in a Delta table vs. a file beside the lock | As other ops metadata (ADR-0010); queryable | A commit per change; a table for a few rows | Delta |
+| State per alert key vs. one digest message per run | Repeat and recovery per condition | A new or dead lake sends up to 20+ messages at once | Per key |
 | Sequential vs. parallel ingests | Simple; one writer at a time | The run is as long as their sum (about 3 min) | Sequential |
 
 ## Testing strategy
 
-Unit: the local lock, two processes and a killed one (`tests/tools/hold_lock.py`); `run_hourly` with replaced steps, and with the real ones on an empty lake, where no ingest gets as far as a request; reaper and upgrade; freshness on silver written by the real writers. Integration (Azurite): the lease (refusal, expiry after a kill, renewal, broken lease), and `run hourly`, reaper and freshness on local and `az://` lakes. Two lease tests wait about 15 s, the shortest lease Azure grants. Not tested: ADLS; a real hourly run against the sources.
+Unit: the local lock, two processes and a killed one (`tests/tools/hold_lock.py`); `run_hourly` with replaced steps, and with the real ones on an empty lake, where no ingest gets as far as a request; reaper and upgrade; freshness on silver written by the real writers. Integration (Azurite): the lease (refusal, expiry after a kill, renewal, broken lease), and `run hourly`, reaper and freshness on local and `az://` lakes. Two lease tests wait about 15 s, the shortest lease Azure grants. Alerts: respx with a made-up webhook URL (each kind, repeat window, resolution, 429, exhausted 5xx, echoes, unset URL); `ops/alerts` also on Azurite. Not tested: ADLS; a real hourly run against the sources.
 
 ## Related ADRs
-- ADR-0003 (note of 2026-12-28), ADR-0005, ADR-0009, ADR-0010, ADR-0011.
+- ADR-0003 (note of 2026-12-28), ADR-0005, ADR-0009, ADR-0010, ADR-0011, ADR-0014 (the lock).

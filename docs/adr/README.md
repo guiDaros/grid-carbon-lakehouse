@@ -18,3 +18,4 @@ Status values: Proposed, Accepted, Superseded by ADR-XXXX.
 | [0011](0011-local-storage-and-azurite.md) | Local filesystem, Azurite for tests, ADLS in prod | Accepted |
 | [0012](0012-logging-and-log-analytics-cap.md) | Log Analytics with a hard daily cap | Accepted |
 | [0013](0013-identity-oidc-managed-identity.md) | GitHub OIDC + managed identities | Accepted |
+| [0014](0014-single-flight-lock.md) | Single-flight lock: OS file lock or blob lease, no fencing | Accepted |

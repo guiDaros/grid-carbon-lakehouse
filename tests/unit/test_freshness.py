@@ -9,7 +9,15 @@ from make_silver_lake import Fuel, Generation, Load, Price, Region, Weather, wri
 
 from gridcarbon.config import Settings, load_settings
 from gridcarbon.coverage import Stream
-from gridcarbon.freshness import SLAS, SeriesFreshness, Status, check_freshness, evaluate, report
+from gridcarbon.freshness import (
+    LEAD_SERIES,
+    SLAS,
+    SeriesFreshness,
+    Status,
+    check_freshness,
+    evaluate,
+    report,
+)
 from gridcarbon.ops import advance_watermarks, watermarks_uri
 from gridcarbon.sources.openmeteo.writers import silver_uri
 from gridcarbon.windows import TimeWindow
@@ -67,7 +75,8 @@ def test_an_empty_lake_reports_every_series_without_data_and_writes_nothing(
 
 def test_each_dataset_at_its_sla_boundary(root: str, settings: Settings) -> None:
     def at(source: str, dataset: str) -> datetime:
-        return NOW - SLAS[(source, dataset)]
+        sla = SLAS[(source, dataset)]
+        return NOW + sla if (source, dataset) in LEAD_SERIES else NOW - sla
 
     interchange_lag = SLAS[("eia", "interchange_hourly")]
     write_silver(
@@ -79,7 +88,7 @@ def test_each_dataset_at_its_sla_boundary(root: str, settings: Settings) -> None
         region=[Region("CISO", "D", at("eia", "region_hourly"), 1.0)],
         fuel=[Fuel("CISO", "SUN", at("eia", "fuel_type_hourly"), 1.0)],
     )
-    assert interchange_lag == timedelta(hours=72)
+    assert interchange_lag == timedelta(hours=60)
 
     fresh = series(root, settings)
     stale = series(root, settings, NOW + JUST)
@@ -113,13 +122,24 @@ def test_forecasts_and_null_values_do_not_make_a_series_fresh(
     assert (result.latest, result.status) == (NOW - 10 * HOUR, Status.STALE)
 
 
-def test_a_day_ahead_price_in_the_future_is_fresh(root: str, settings: Settings) -> None:
-    write_silver(root, settings, price=[Price("ES", NOW + 30 * HOUR, 1.0)])
+@pytest.mark.parametrize(
+    ("ahead", "status"),
+    [
+        (30 * HOUR, Status.FRESH),
+        (11 * HOUR, Status.FRESH),  # the worst normal case, just before the daily publication
+        (6 * HOUR, Status.FRESH),
+        (6 * HOUR - JUST, Status.STALE),
+        (-HOUR, Status.STALE),
+    ],
+)
+def test_the_day_ahead_price_has_a_lead_rule(
+    root: str, settings: Settings, ahead: timedelta, status: Status
+) -> None:
+    write_silver(root, settings, price=[Price("ES", NOW + ahead, 1.0)])
 
     result = series(root, settings)[("day_ahead_price", "ES")]
 
-    assert result.status is Status.FRESH
-    assert result.lag == -30 * HOUR
+    assert (result.lead, result.status, result.lag) == (True, status, -ahead)
 
 
 def test_stored_weather_forecasts_do_not_hide_a_stopped_ingestion(
@@ -173,5 +193,6 @@ def test_the_report(root: str, settings: Settings) -> None:
         "latest_period_start_utc": (NOW - HOUR).isoformat(),
         "lag_seconds": 3600,
         "sla_seconds": 6 * 3600,
+        "rule": "max_lag",
         "status": "fresh",
     } in result["series"]  # type: ignore[operator]

@@ -3,7 +3,9 @@
 A series is (source, dataset, zone), the zone being the respondent for EIA (the `fromba` for
 interchange). The expected series come from the source configs, so one that is absent is
 reported, not forgotten. Its lag is the check time minus the start of its newest hour; it is
-stale when the lag is over its SLA. Forecasts do not count. Reads with delta-rs, writes nothing.
+stale when the lag is over its SLA. Day-ahead prices are published ahead, so theirs is a lead
+rule (D-17): stale when the newest period starts less than the SLA after the check time.
+Forecasts do not count. Reads with delta-rs, writes nothing.
 
 Limitation: one fuel type, neighbour or production type that stops is hidden by the others of
 its zone.
@@ -32,19 +34,22 @@ _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND: Final = timedelta(microseconds=1)
 _HOUR: Final = timedelta(hours=1)
 
-# D-12, Proposed. (source, dataset) -> largest accepted lag. The observed lags and the reasoning
-# are in specs/006, design.md, "Freshness SLAs".
+# D-12, D-16, D-17: proposed, to revisit after weeks of real runs. (source, dataset) -> the
+# largest accepted lag, or for `LEAD_SERIES` the smallest accepted lead. The observed lags and
+# the reasoning are in specs/006, design.md, "Freshness SLAs".
 SLAS: Final[Mapping[tuple[str, str], timedelta]] = MappingProxyType(
     {
         ("eia", "region_hourly"): timedelta(hours=6),
         ("eia", "fuel_type_hourly"): timedelta(hours=48),
-        ("eia", "interchange_hourly"): timedelta(hours=72),
+        # Under the 72 h re-pull, so that it warns while the data can still be re-pulled.
+        ("eia", "interchange_hourly"): timedelta(hours=60),
         ("entsoe", "actual_load"): timedelta(hours=6),
         ("entsoe", "generation_by_type"): timedelta(hours=6),
-        ("entsoe", "day_ahead_price"): timedelta(hours=1),
+        ("entsoe", "day_ahead_price"): timedelta(hours=6),
         ("openmeteo", "weather_hourly"): timedelta(hours=3),
     }
 )
+LEAD_SERIES: Final = frozenset({("entsoe", "day_ahead_price")})
 
 
 class Status(StrEnum):
@@ -62,6 +67,7 @@ class SeriesFreshness:
     lag: timedelta | None
     sla: timedelta
     status: Status
+    lead: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,11 +80,14 @@ class _Dataset:
     where: str = "true"
 
 
-def evaluate(latest: datetime | None, now: datetime, sla: timedelta) -> Status:
-    """A lag of exactly the SLA is fresh."""
+def evaluate(
+    latest: datetime | None, now: datetime, sla: timedelta, *, lead: bool = False
+) -> Status:
+    """A lag of exactly the SLA is fresh, and with `lead` a lead of exactly the SLA."""
     if latest is None:
         return Status.NO_DATA
-    return Status.FRESH if now - latest <= sla else Status.STALE
+    fresh = latest - now >= sla if lead else now - latest <= sla
+    return Status.FRESH if fresh else Status.STALE
 
 
 def check_freshness(root: str, settings: Settings, *, now: datetime) -> list[SeriesFreshness]:
@@ -88,6 +97,7 @@ def check_freshness(root: str, settings: Settings, *, now: datetime) -> list[Ser
     for dataset in _datasets(root, now):
         latest = _latest_hours(dataset, settings)
         sla = SLAS[(dataset.source, dataset.dataset)]
+        lead = (dataset.source, dataset.dataset) in LEAD_SERIES
         for zone in dataset.zones:
             newest = latest.get(zone)
             if dataset.source == "openmeteo":
@@ -103,7 +113,8 @@ def check_freshness(root: str, settings: Settings, *, now: datetime) -> list[Ser
                     newest,
                     None if newest is None else now - newest,
                     sla,
-                    evaluate(newest, now, sla),
+                    evaluate(newest, now, sla, lead=lead),
+                    lead,
                 )
             )
     return results
@@ -124,6 +135,7 @@ def report(results: list[SeriesFreshness], now: datetime) -> dict[str, object]:
                 ),
                 "lag_seconds": None if result.lag is None else int(result.lag.total_seconds()),
                 "sla_seconds": int(result.sla.total_seconds()),
+                "rule": "min_lead" if result.lead else "max_lag",
                 "status": result.status.value,
             }
             for result in results

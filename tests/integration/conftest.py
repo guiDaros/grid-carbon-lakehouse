@@ -37,6 +37,12 @@ def without_dotenv(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def without_alerting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's exported webhook must never receive a message from a test."""
+    monkeypatch.delenv("GRIDCARBON_ALERT_WEBHOOK_URL", raising=False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def azurite_client(without_dotenv: None) -> Iterator[BlobServiceClient]:
     """Blob client for the emulator; autouse, so every test depends on it being reachable."""

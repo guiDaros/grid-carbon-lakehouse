@@ -43,7 +43,8 @@ def test_a_held_lock_exits_three_and_writes_nothing(
         result = runner.invoke(cli.app, command)
 
     assert result.exit_code == 3
-    (line,) = log_lines(result)
+    # Without a webhook URL, a refused `run hourly` also warns that alerting is skipped.
+    (line,) = [line for line in log_lines(result) if "alerting" not in line["event"]]
     assert line["event"].endswith("not started")
     assert "holds the run lock" in line["error"]
     assert [path.name for path in (tmp_path / "lake").rglob("*") if path.is_file()] == ["run.lock"]
