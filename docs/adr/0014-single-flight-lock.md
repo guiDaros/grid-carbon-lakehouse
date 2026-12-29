@@ -13,6 +13,8 @@ One lock per lake, at `<root>/ops/run.lock`, held by every writing command. A se
 - **`az://` root:** a lease on the blob, **60 s**, renewed every **20 s** by a thread. A killed holder blocks others for at most 60 s. SDK retries are off for the lease calls, so they cannot outlast it.
 - **No fencing:** Delta writes do not check the lease. A holder that loses it finishes the step it is in, starts no further step and exits 1.
 
+> **Note, 2026-12-28 (spec 006, D-27):** one write happens without the lock. A refused `run hourly` adds its refusal to the contention count in `ops/alerts` and may send the alert. It is a `MERGE` of one key; a conflict that outlasts the retries is dropped and logged, and the exit code stays 3. The worst case is a duplicate message.
+
 ## Residual risk on a lost lease, and why it is accepted
 A lease is lost only if the storage is unreachable, or the process stalls, for longer than it lasts. Until the old holder's step ends, a second command can then write the same tables. What limits the damage:
 

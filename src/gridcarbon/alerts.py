@@ -1,22 +1,30 @@
-"""Alerts and their de-duplication state, `ops/alerts` (specs/006, FR-7, FR-8; D-19 to D-25).
+"""Alerts and their de-duplication state, `ops/alerts` (specs/006, FR-7, FR-8; D-19 to D-29).
 
 One row per alert key. A condition that is seen and not yet told is sent; while it lasts it is
 sent again every `REPEAT_AFTER`; when it clears one "resolved" message is sent. A message that
 could not be delivered is tried again by the next run. The state is written after the send, so
 a killed process repeats a message rather than losing it.
 
+The state is per key; the messages are not always. The series of one run that are due under the
+same heading share one message (D-29), and a reaped run is told with the number of its reaped
+child runs, which send nothing themselves (D-28).
+
 Messages and rows are built from our own names, codes, times and counts: never from an
 exception message, a response or a data value (NFR-3, specs/003 D-27).
 
 Every function here is best effort: it logs what goes wrong and never raises an `Exception`,
-so an alert cannot fail the run it reports on. Without a webhook URL nothing is read, written
-or sent, and one warning says so.
+so an alert cannot fail the run it reports on.
+
+The webhook URL only decides whether a message is sent. Without it, one warning says so;
+`after_hourly` still checks freshness, logs it and records it (specs/006, D-42), and nothing
+else is read or written.
 
 The caller holds the run lock, except `note_contention`, whose caller was refused it. Writes
 are `MERGE`s on `alert_key`, so two writers of one key conflict and one retries.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
@@ -49,6 +57,8 @@ from gridcarbon.webhook import Webhook, WebhookError
 REPEAT_AFTER: Final = timedelta(hours=24)
 CONTENTION_THRESHOLD: Final = 3
 ABANDONED_LOOKBACK: Final = timedelta(hours=24)
+# Discord refuses a longer `content`.
+MAX_MESSAGE_CHARS: Final = 2000
 
 _HOURLY: Final = "hourly"
 _CONTENTION_KEY: Final = "lock_contention"
@@ -83,6 +93,8 @@ class Observation:
     run_id: str
     active: bool
     lag_seconds: int | None = None
+    # Abandoned runs only: the reaped child runs this one speaks for.
+    children: int = 0
 
 
 @dataclass(frozen=True)
@@ -103,6 +115,16 @@ class AlertRow:
     resolved_at: datetime | None
     send_error: str | None
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class _Due:
+    """A row whose message is due: what to write if it is delivered, and if it is not."""
+
+    heading: str
+    seen: Observation
+    delivered: AlertRow
+    undelivered: AlertRow
 
 
 def _timestamp(name: str, *, nullable: bool = False) -> DeltaField:
@@ -156,19 +178,28 @@ def after_hourly(
     steps: Sequence[StepOutcome],
     now: Callable[[], datetime],
 ) -> None:
-    """Alert on the steps, the freshness of every series and reaped runs; end any contention."""
+    """Check freshness, then alert on it, the steps and reaped runs; end any contention.
+
+    The check runs with or without a webhook URL; without one only its result is recorded.
+    """
 
     def evaluate() -> None:
         instant = now()
+        checked = _freshness(root, settings, run_id, instant)
+        if settings.alert_webhook_url is None:
+            _warn_unset()
+            _dispatch(root, settings, checked, now=instant)
+            return
         observations = [
             _step(step.command, step.source, step.run_id, step.failed) for step in steps
         ]
-        observations += _freshness(root, settings, run_id, instant)
-        observations += _abandoned(root, settings, instant)
+        observations += checked
+        reaped, children = _abandoned(root, settings, instant)
+        observations += reaped
         observations.append(_contention(run_id, active=False))
-        _dispatch(root, settings, observations, now=instant)
+        _dispatch(root, settings, observations, now=instant, children=children)
 
-    _best_effort(settings, evaluate)
+    _guarded(evaluate)
 
 
 def after_reap(root: str, settings: Settings, *, now: Callable[[], datetime]) -> None:
@@ -176,7 +207,8 @@ def after_reap(root: str, settings: Settings, *, now: Callable[[], datetime]) ->
 
     def evaluate() -> None:
         instant = now()
-        _dispatch(root, settings, _abandoned(root, settings, instant), now=instant)
+        reaped, children = _abandoned(root, settings, instant)
+        _dispatch(root, settings, reaped, now=instant, children=children)
 
     _best_effort(settings, evaluate)
 
@@ -222,9 +254,14 @@ def _warn_unset() -> None:
 
 
 def _best_effort(settings: Settings, action: Callable[[], None]) -> None:
+    """`_guarded`, and only if there is somewhere to send to."""
     if settings.alert_webhook_url is None:
         _warn_unset()
         return
+    _guarded(action)
+
+
+def _guarded(action: Callable[[], None]) -> None:
     try:
         action()
     except (KeyboardInterrupt, SystemExit):
@@ -259,6 +296,15 @@ def _freshness(root: str, settings: Settings, run_id: str, now: datetime) -> lis
     observations = [_step(check, _HOURLY, run_id, failed=False)]
     for result in results:
         series = f"{result.dataset}/{result.zone}"
+        lag = None if result.lag is None else int(result.lag.total_seconds())
+        _log.info(
+            "series freshness",
+            series=f"{result.source}/{series}",
+            status=result.status.value,
+            lag_seconds=lag,
+            sla_seconds=int(result.sla.total_seconds()),
+            rule="min_lead" if result.lead else "max_lag",
+        )
         observations.append(
             Observation(
                 f"freshness:{result.source}/{series}",
@@ -268,24 +314,38 @@ def _freshness(root: str, settings: Settings, run_id: str, now: datetime) -> lis
                 result.status.value,
                 run_id,
                 active=result.status is not freshness.Status.FRESH,
-                lag_seconds=None if result.lag is None else int(result.lag.total_seconds()),
+                lag_seconds=lag,
             )
         )
     return observations
 
 
-def _abandoned(root: str, settings: Settings, now: datetime) -> list[Observation]:
-    """Runs marked `abandoned` lately, read from the table rather than passed by the reaper,
-    so that a process killed right after reaping loses no alert."""
+def _abandoned(
+    root: str, settings: Settings, now: datetime
+) -> tuple[list[Observation], Mapping[str, int]]:
+    """Runs marked `abandoned` lately, and the reaped child runs of each reaped parent.
+
+    Read from the table rather than passed by the reaper, so that a process killed right after
+    reaping loses no alert. A child of a reaped parent has no observation of its own (D-28).
+    """
     uri = pipeline_runs_uri(root)
     options = delta_storage_options(uri, settings).get_secret_value()
     if not DeltaTable.is_deltatable(uri, storage_options=options):
-        return []
+        return [], {}
+    reaped = [
+        run
+        for run in read_rows(DeltaTable(uri, storage_options=options))
+        if run["status"] == RunStatus.ABANDONED.value
+    ]
+    reaped_ids = {str(run["run_id"]) for run in reaped}
+    children = Counter(
+        str(run["parent_run_id"]) for run in reaped if str(run["parent_run_id"]) in reaped_ids
+    )
     observations = []
-    for run in read_rows(DeltaTable(uri, storage_options=options)):
+    for run in reaped:
         finished = run["finished_at"]
         if (
-            run["status"] == RunStatus.ABANDONED.value
+            str(run["parent_run_id"]) not in reaped_ids
             and isinstance(finished, datetime)
             and now - finished <= ABANDONED_LOOKBACK
         ):
@@ -299,16 +359,24 @@ def _abandoned(root: str, settings: Settings, now: datetime) -> list[Observation
                     "abandoned",
                     run_id,
                     active=True,
+                    children=children[run_id],
                 )
             )
-    return sorted(observations, key=lambda observation: observation.key)
+    return sorted(observations, key=lambda observation: observation.key), {
+        f"abandoned:{run_id}": count for run_id, count in children.items()
+    }
 
 
 # --- de-duplication ---------------------------------------------------------------------
 
 
 def _dispatch(
-    root: str, settings: Settings, observations: Sequence[Observation], *, now: datetime
+    root: str,
+    settings: Settings,
+    observations: Sequence[Observation],
+    *,
+    now: datetime,
+    children: Mapping[str, int] | None = None,
 ) -> None:
     rows = _read(root, settings)
     seen = {observation.key for observation in observations}
@@ -322,27 +390,54 @@ def _dispatch(
             row.condition,
             row.run_id,
             active=True,
+            children=(children or {}).get(row.alert_key, 0),
         )
         for row in rows.values()
         if row.kind == Kind.ABANDONED and row.status == State.OPEN and row.alert_key not in seen
     ]
     changed: list[AlertRow] = []
-    with _sender(settings) as send:
-        for observation in [*observations, *pending]:
-            row = _advance(rows.get(observation.key), observation, send, now)
-            if row is not None:
-                changed.append(replace(row, updated_at=now))
+    # One entry per message, in the order first seen: every series due under one heading
+    # together (D-29), everything else by itself.
+    messages: dict[tuple[str, str], list[_Due]] = {}
+    for observation in [*observations, *pending]:
+        outcome = _advance(rows.get(observation.key), observation, now)
+        if isinstance(outcome, _Due):
+            group = observation.key
+            if observation.kind is Kind.FRESHNESS:
+                group = Kind.FRESHNESS.value
+            messages.setdefault((outcome.heading, group), []).append(outcome)
+        elif outcome is not None:
+            changed.append(outcome)
+    if settings.alert_webhook_url is None:
+        # Nothing to send to. What is due stays untold, and is written only when it is new or
+        # its condition changed, so that a lasting one does not add a commit every run.
+        changed += [
+            item.undelivered
+            for due in messages.values()
+            for item in due
+            if _is_news(rows.get(item.seen.key), item.undelivered)
+        ]
+    else:
+        with _sender(settings) as send:
+            for due in messages.values():
+                failure = send(_text(due))
+                changed += [
+                    item.delivered
+                    if failure is None
+                    else replace(item.undelivered, send_error=failure)
+                    for item in due
+                ]
     if changed:
-        retry_on_conflict(lambda: _write(root, settings, changed), attempts=OPS_COMMIT_ATTEMPTS)
+        written = [replace(row, updated_at=now) for row in changed]
+        retry_on_conflict(lambda: _write(root, settings, written), attempts=OPS_COMMIT_ATTEMPTS)
 
 
-def _advance(
-    row: AlertRow | None,
-    seen: Observation,
-    send: Callable[[str], str | None],
-    now: datetime,
-) -> AlertRow | None:
-    """Send what is due for one key and return the row to write, or `None` to leave it."""
+def _is_news(before: AlertRow | None, after: AlertRow) -> bool:
+    return before is None or (before.status, before.condition) != (after.status, after.condition)
+
+
+def _advance(row: AlertRow | None, seen: Observation, now: datetime) -> AlertRow | _Due | None:
+    """What one key needs: a message (`_Due`), a silent write (a row) or nothing (`None`)."""
     one_shot = seen.kind is Kind.ABANDONED
     if not seen.active:
         if row is None or row.status == State.RESOLVED:
@@ -357,8 +452,7 @@ def _advance(
         )
         if row.last_sent_at is None:  # nobody was told, so there is nothing to take back
             return resolved
-        failure = send(_message("RESOLVED", seen, "ok" if seen.lag_seconds is None else "fresh"))
-        return resolved if failure is None else replace(row, send_error=failure)
+        return _Due("RESOLVED", seen, delivered=resolved, undelivered=row)
 
     if row is None or (row.status == State.RESOLVED and not one_shot):
         row = _new_row(seen, State.OPEN, now)
@@ -367,20 +461,18 @@ def _advance(
     if row.last_sent_at is not None and now - row.last_sent_at < REPEAT_AFTER:
         return None
     heading = "ALERT" if row.last_sent_at is None else "STILL OPEN"
-    failure = send(_message(heading, seen, seen.condition))
     row = replace(
         row,
         status=State.OPEN,
         condition=seen.condition,
         run_id=seen.run_id,
         lag_seconds=seen.lag_seconds,
-        send_error=failure,
+        send_error=None,
     )
-    if failure is None:
-        row = replace(row, last_sent_at=now)
-        if one_shot:
-            row = replace(row, status=State.RESOLVED, resolved_at=now)
-    return row
+    delivered = replace(row, last_sent_at=now)
+    if one_shot:
+        delivered = replace(delivered, status=State.RESOLVED, resolved_at=now)
+    return _Due(heading, seen, delivered=delivered, undelivered=row)
 
 
 def _new_row(seen: Observation, state: State, now: datetime) -> AlertRow:
@@ -402,19 +494,39 @@ def _new_row(seen: Observation, state: State, now: datetime) -> AlertRow:
     )
 
 
-def _message(heading: str, seen: Observation, status: str) -> str:
-    parts = [
-        f"[gridcarbon] {heading}",
-        f"source: {seen.source}",
-        f"series: {seen.series}",
-        f"status: {status}",
-    ]
+def _text(due: Sequence[_Due]) -> str:
+    """The one message that tells `due`, which shares a heading and, if several, is freshness."""
+    heading, first = due[0].heading, due[0].seen
+    resolved = heading == "RESOLVED"
+    if first.kind is not Kind.FRESHNESS:
+        parts = [f"[gridcarbon] {heading}", _fields(first, "ok" if resolved else first.condition)]
+        parts.append(f"run: {first.run_id}")
+        if first.children:
+            noun = "run" if first.children == 1 else "runs"
+            parts.append(f"+{first.children} child {noun}")
+        return " | ".join(parts)
+    header = f"[gridcarbon] {heading} | freshness | {len(due)} series | run: {first.run_id}"
+    lines = [_fields(item.seen, "fresh" if resolved else item.seen.condition) for item in due]
+    return _fit(header, lines)
+
+
+def _fields(seen: Observation, status: str) -> str:
+    parts = [f"source: {seen.source}", f"series: {seen.series}", f"status: {status}"]
     if seen.lag_seconds is not None:
         # A negative lag: the newest period is still ahead (day-ahead prices).
         name = "lag" if seen.lag_seconds >= 0 else "lead"
         parts.append(f"{name}: {abs(seen.lag_seconds) / 3600:.1f} h")
-    parts.append(f"run: {seen.run_id}")
     return " | ".join(parts)
+
+
+def _fit(header: str, lines: Sequence[str]) -> str:
+    """The header and one line per item, cut to `MAX_MESSAGE_CHARS` with `+N more`."""
+    text = "\n".join([header, *lines])
+    kept = len(lines)
+    while len(text) > MAX_MESSAGE_CHARS and kept > 0:
+        kept -= 1
+        text = "\n".join([header, *lines[:kept], f"+{len(lines) - kept} more"])
+    return text
 
 
 @contextmanager

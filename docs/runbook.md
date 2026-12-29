@@ -75,6 +75,26 @@ The data after the gap is not lost: a backfill of a window after the gap writes 
 | `run lock lost` | The storage was unreachable for longer than the lease | Check that no other run overlapped, then run again |
 | a row left `running` | The process was killed | Nothing: the next `run hourly` marks it `abandoned` once it is 2 hours old. By hand: `gridcarbon ops reap-stale-runs` |
 
+## Local Airflow (spec 006)
+
+| Task | How |
+|---|---|
+| Start / stop | `make up` / `make down`, or `uv run python scripts/local_airflow.py up` / `down`. `down` keeps the lake (volume `azurite-data`), not Airflow's run history or task logs |
+| Delete the local lake | `make clean`, or `uv run python scripts/local_airflow.py clean`: `down`, then removes the demo's volumes. Not reversible |
+| Schedule it | Unpause `gridcarbon_hourly` in the UI (http://localhost:8080); runs start at minute 17 |
+| Trigger once | The play button in the UI, or `docker compose --env-file /dev/null exec airflow airflow dags trigger gridcarbon_hourly` (the DAG must be unpaused) |
+| Read a task's log | UI: the run, task `run_hourly`, Logs. Files: `/opt/airflow/logs/dag_id=gridcarbon_hourly/` in the `airflow` container |
+| Task **skipped** | Exit 3: another command held the run lock. Not a failure; the next hour runs. Airflow shows the DAG run itself as successful |
+| Task **failed** | A step failed (exit 1), the run was interrupted, or it passed the 50 minute timeout. The log names the step; then "`run hourly` and the run lock" above. There are no retries |
+| Run a command by hand | `docker compose --env-file /dev/null exec airflow /opt/gridcarbon/bin/gridcarbon ops check-freshness` |
+| New keys or code | Export the keys and run `up` again: it rebuilds and recreates the container |
+
+Always pass `--env-file /dev/null` to Compose (PowerShell: `--env-file NUL`), so that it never reads `.env`. A green task does not mean fresh data: `run hourly` exits 0 when a series is stale. Stale series are alerted if a webhook is set, and `ops check-freshness` (exit 4) lists them. Every `run hourly` also logs one `series freshness` line per series (status, lag, limit), webhook or not.
+
+`AZURITE_BLOB_STORAGE_URL` (set in `docker-compose.yml`) is for local Azurite only: it tells DuckDB's delta reader where the emulator is. ADLS does not use it, and it is not set in the cloud.
+
+The image holds DuckDB's extensions; after a DuckDB upgrade in `uv.lock`, run `up` again to rebuild it.
+
 ## A series is not fresh
 
 `gridcarbon ops check-freshness` exits 4 and prints each series. `no_data`: nothing was ever stored for it, or for weather no coverage watermark. `stale`: look at the last runs of that source, then at the source itself (for ENTSO-E, the section above). An `eia/interchange_hourly` lag over 60 h is urgent: past 72 h the data leaves the re-pull window and needs a backfill (006 OQ-1). For `day_ahead_price` the rule is a lead: it is stale when fewer than 6 h of published prices remain ahead.
@@ -87,8 +107,8 @@ Set `GRIDCARBON_ALERT_WEBHOOK_URL` to a Discord webhook URL. It is a secret. Che
 |---|---|---|
 | `series: ingest ...` or `publish gold`, `status: failed` | A step of `run hourly` failed | Read its row in `ops/pipeline_runs` by the run id, then as above |
 | `status: stale` or `no_data` | A series is not fresh | "A series is not fresh" |
-| `status: abandoned` | A run was killed before it could record its end | Find why (timeout, memory); the next run does the work again |
+| `status: abandoned` (with `+N child runs`: its steps) | A run was killed before it could record its end | Find why (timeout, memory); the next run does the work again |
 | `series: run lock`, `status: contended` | 3 hourly runs in a row found the lock held | Look for a long backfill or a hung process |
 | `series: check freshness`, `status: failed` | The freshness check itself broke: freshness is not being watched | Run `gridcarbon ops check-freshness` |
 
-An open condition is repeated every 24 h and followed by `RESOLVED`. On a lake that lacks data, expect one message per series. If messages stop arriving, look for `alert not sent` or `alerting failed` in the logs and `send_error` in `ops/alerts`. No message arrives if the scheduled job itself does not run.
+The series that change in one run share one message (`freshness | N series`, one line each, `+N more` past 2000 characters; `ops/alerts` has them all). An open condition is repeated every 24 h and followed by `RESOLVED`. `eia/interchange_hourly` may alert and resolve daily (006 D-30). If messages stop arriving, look for `alert not sent` or `alerting failed` in the logs and `send_error` in `ops/alerts`. No message arrives if the scheduled job itself does not run.

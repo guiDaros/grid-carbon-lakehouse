@@ -295,6 +295,41 @@ def test_exhausted_429_fails_without_a_sixth_request(client: EntsoeClient, entso
     assert len(entsoe.requests) == 5
 
 
+def test_599_then_200_succeeds(client: EntsoeClient, entsoe: Entsoe, time: FakeTime) -> None:
+    entsoe.answer(httpx.Response(599), httpx.Response(200, content=DATA))
+
+    assert fetch(client) == DATA
+    assert len(entsoe.requests) == 2
+    (wait,) = time.sleeps
+    assert 1 <= wait <= 2
+
+
+def test_exhausted_599_fails_after_five_attempts(
+    client: EntsoeClient, entsoe: Entsoe, time: FakeTime, logs: io.StringIO
+) -> None:
+    entsoe.answer(*[httpx.Response(599, text="unavailable")] * 5)
+
+    error = failure_of(client)
+
+    assert error.status_code == 599
+    assert str(error) == f"ENTSO-E {LABEL}: server error (HTTP 599)"
+    assert len(entsoe.requests) == 5
+    assert len(time.sleeps) == 4
+    assert_no_secret(error, logs)
+
+
+def test_the_retry_after_of_a_599_is_capped_too(
+    client: EntsoeClient, entsoe: Entsoe, time: FakeTime
+) -> None:
+    entsoe.answer(
+        httpx.Response(599, headers={"Retry-After": "3600"}), httpx.Response(200, content=DATA)
+    )
+
+    fetch(client)
+
+    assert time.sleeps == [60.0]
+
+
 @pytest.mark.parametrize(("header", "wait"), [("7", 7.0), ("3600", 60.0)])
 def test_retry_after_is_honoured_and_capped_at_60_seconds(
     client: EntsoeClient, entsoe: Entsoe, time: FakeTime, header: str, wait: float

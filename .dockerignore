@@ -1,0 +1,13 @@
+# Only what docker/airflow/Dockerfile copies enters the build context: never `.env`, data or logs.
+*
+!pyproject.toml
+!uv.lock
+!src
+!dbt
+!docker/airflow
+!orchestration/airflow/dags
+dbt/target
+dbt/logs
+dbt/dbt_packages
+**/__pycache__
+**/.env*

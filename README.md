@@ -97,7 +97,7 @@ To build from the recorded fixtures, with no API call:
 uv run python tests/tools/make_silver_lake.py data/fixture-lake data/fixture-gold
 ```
 
-The first run on a machine downloads the DuckDB `delta` extension (and `azure` for an `az://` lake) into `~/.duckdb/extensions/`; later runs need no network.
+The first run on a machine downloads the DuckDB `delta` and `icu` extensions (and `azure` for an `az://` lake) into `~/.duckdb/extensions/`; later runs need no network.
 
 Known limitations:
 - **US and EU `clean_cheap_window_score` values are not comparable:** US uses carbon only, EU carbon and price. A score is a rank within one zone over its trailing 30 days, so it does not compare zones either.
@@ -122,6 +122,27 @@ uv run gridcarbon ops reap-stale-runs      # mark runs a killed process left 'ru
 ```
 
 A step that fails does not stop the others. Every command that writes holds one lock per lake, so a manual run cannot overlap a scheduled one: the second exits 3 at once. Exit codes: 0 success, 1 failure, 2 usage error, 3 lock held, 4 not fresh, 130 interrupted. Freshness SLAs are proposed values. With `GRIDCARBON_ALERT_WEBHOOK_URL` set, `run hourly` alerts a Discord channel on failed steps, stale series, abandoned runs and repeated lock contention (`gridcarbon ops send-test-alert` checks it). Procedures: [`docs/runbook.md`](docs/runbook.md).
+
+## Run locally with Airflow
+Airflow 3 in its own image schedules `gridcarbon run hourly` on a lake in Azurite ([spec 006](specs/006-orchestration/requirements.md)). Local use only: in production the same command runs as a Container Apps Job. You need Docker, `uv`, and `EIA_API_KEY` and `ENTSOE_API_TOKEN` **exported in your shell** (`.env` is not read).
+
+```bash
+make up      # Azurite + Airflow; UI on http://localhost:8080, no login
+make demo    # up, backfill the last 72 h, run the DAG once, show freshness and gold row counts
+make down    # stop; the lake is kept
+make clean   # stop and delete the local lake
+```
+
+Without `make` (e.g. Windows), the same commands:
+
+```bash
+uv run python scripts/local_airflow.py up
+uv run python scripts/local_airflow.py demo
+uv run python scripts/local_airflow.py down
+uv run python scripts/local_airflow.py clean
+```
+
+The DAG is paused after `up` and after `demo`; unpause it in the UI to run it every hour (minute 17). The first build downloads the image, the Python packages and DuckDB's extensions; runs download none of them. If `GRIDCARBON_ALERT_WEBHOOK_URL` is exported, `up` passes it on and the runs alert; `demo` never alerts. Keys are passed as container environment variables, so `docker inspect` and `docker compose config` show them: do not paste their output anywhere.
 
 ## Future
 Ideas deliberately left out of scope are listed here.

@@ -48,6 +48,8 @@ Datasets: `eia` has `region_hourly`, `fuel_type_hourly` and `interchange_hourly`
 
 **Orchestration** (spec 006). `gridcarbon run hourly` ingests the three sources and publishes gold; a failed step does not stop the others, and each step's row in `ops/pipeline_runs` points to the hourly run's (`parent_run_id`). Every writing command holds one lock per lake, `<root>/ops/run.lock` (an OS lock locally, a 60 s blob lease on `az://`; ADR-0014). Rows a killed process left `running` are marked `abandoned`. Airflow (local) and the cloud job only call these commands.
 
+Locally, Compose runs Azurite and Airflow 3 (`standalone`, SQLite) from the official image plus a second Python environment holding `gridcarbon`, so the two share no package. One DAG, `gridcarbon_hourly` (minute 17, no catchup, one active run, no retries, 50 min timeout), runs `gridcarbon run hourly`: exit 3 skips the task, any other non-zero exit fails it. The lake is `az://`, so local runs take the blob lease as production will. A silent scheduler is not detected yet: the Azure deployment adds a Monitor alert on failed or missing job executions (006 D-31).
+
 ## 5. Time semantics
 - All stored timestamps are UTC, timezone-aware.
 - Windows are half-open `[start, end)`. Each source adapter converts to the source's own convention (e.g. inclusive/exclusive end) — documented in `docs/sources.md`.

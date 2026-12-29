@@ -98,7 +98,7 @@ Ingest European grid data from the ENTSO-E Transparency Platform into bronze and
 ## 4. Non-functional requirements
 
 - NFR-1 (throttling): A client-side throttle shall keep request starts, retries included, at most 1 per second. The guarantee holds for one process (D-8).
-- NFR-2 (retry): HTTP 429, 500, 502, 503, 504, timeouts and connection errors shall be retried with jittered exponential backoff between 1 and 60 seconds, 5 attempts in total; `Retry-After` is honoured, capped at 60 seconds. No other status is retried. Redirects are not followed.
+- NFR-2 (retry): HTTP 429, 500, 502, 503, 504, timeouts and connection errors shall be retried with jittered exponential backoff between 1 and 60 seconds, 5 attempts in total; `Retry-After` is honoured, capped at 60 seconds. No other status is retried. Redirects are not followed. **Amended 2026-12-29** (human; specs/006 D-40): HTTP **599** is retried too, with the same backoff, attempts and `Retry-After` cap. ENTSO-E only.
 - NFR-3 (secrets): The token shall not appear in bronze, ingestion metadata, silver, quarantine, ops tables, fixtures, logs or exception messages.
 - NFR-4 (logs): Log lines shall be JSON and carry `run_id`, `source`, `window_start` and `window_end` (the effective window). Request URLs shall not be logged.
 - NFR-5 (tests): CI shall never call the real ENTSO-E API.
